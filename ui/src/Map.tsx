@@ -2,14 +2,15 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import type { LayoutNode } from '../../src/layout/pack.js'
+import type { LayoutNode } from '../../src/layout/treemap.js'
 import type { SessionScene } from '../../src/replay/scene.js'
 import { useStore } from './store.js'
-import { sessionHex } from './colors.js'
+import { categoryHex, sessionHex } from './colors.js'
 
 /**
- * The 2.5D map (§8): deterministic circle-pack base layout, files as extruded
- * discs (height = size + churn), directories as flat outlines. Heat from the
+ * The 2.5D map (§8, squares revision): deterministic squarified-treemap base
+ * layout, files as extruded blocks (height = size + churn, base color =
+ * folder category), directories as flat rectangle outlines. Heat from the
  * replay scene tints and grows files; per-session cursors and trails carry
  * the live activity. All text/detail stays in flat DOM panels.
  */
@@ -17,10 +18,14 @@ import { sessionHex } from './colors.js'
 const HALF = 500 // layout is 1000×1000; world is centered on the origin
 
 function worldX(n: LayoutNode): number {
-  return n.x - HALF
+  return n.x + n.w / 2 - HALF
 }
 function worldZ(n: LayoutNode): number {
-  return n.y - HALF
+  return n.y + n.h / 2 - HALF
+}
+/** Size proxy for height math — the radius of a circle with the rect's area. */
+function nodeR(n: LayoutNode): number {
+  return Math.sqrt(n.w * n.h) / 2
 }
 
 function baseHeight(r: number): number {
@@ -58,6 +63,9 @@ export function MapCanvas() {
 function Controls() {
   const { camera, gl } = useThree()
   const ref = useRef<OrbitControls | null>(null)
+  const goal = useRef<{ target: THREE.Vector3; pos: THREE.Vector3 } | null>(null)
+  const flyTo = useStore((s) => s.flyTo)
+
   useEffect(() => {
     const c = new OrbitControls(camera, gl.domElement)
     c.target.set(0, 0, 0)
@@ -66,43 +74,96 @@ function Controls() {
     c.maxPolarAngle = 1.35
     c.minDistance = 60
     c.maxDistance = 2200
+    // Any manual orbit/pan cancels an in-flight fly-to.
+    c.addEventListener('start', () => {
+      goal.current = null
+    })
     ref.current = c
     return () => c.dispose()
   }, [camera, gl])
-  useFrame(() => ref.current?.update())
+
+  // Fly-to: frame the node, keeping the current orbit direction.
+  useEffect(() => {
+    const c = ref.current
+    if (!flyTo || !c) return
+    const n = useStore.getState().layout.find((x) => x.path === flyTo.path)
+    if (!n) return
+    const target = new THREE.Vector3(worldX(n), 0, worldZ(n))
+    const extent = Math.max(n.w, n.h, 24)
+    const dist = Math.min(Math.max(extent * 1.5, 90), 1800)
+    const offset = camera.position.clone().sub(c.target)
+    if (offset.lengthSq() < 1) offset.set(0, 1, 0.7)
+    offset.setLength(dist)
+    goal.current = { target, pos: target.clone().add(offset) }
+  }, [flyTo, camera])
+
+  useFrame(() => {
+    const c = ref.current
+    if (!c) return
+    const g = goal.current
+    if (g) {
+      c.target.lerp(g.target, 0.09)
+      camera.position.lerp(g.pos, 0.09)
+      if (c.target.distanceTo(g.target) < 0.5 && camera.position.distanceTo(g.pos) < 1) {
+        goal.current = null
+      }
+    }
+    c.update()
+  })
   return null
 }
 
 function Ground() {
   return (
     <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.3, 0]}>
-      <circleGeometry args={[HALF * 1.6, 96]} />
+      <planeGeometry args={[HALF * 2.6, HALF * 2.6]} />
       <meshBasicMaterial color="#101520" />
     </mesh>
   )
 }
 
-/** All directory circles as one LineSegments draw call. */
+const OUTLINE_BASE = new THREE.Color(0x39445c)
+
+/** All directory rectangles as one LineSegments draw call, category-tinted. */
 function DirOutlines({ dirs }: { dirs: LayoutNode[] }) {
   const geometry = useMemo(() => {
-    const SEG = 48
-    const pos = new Float32Array(dirs.length * SEG * 2 * 3)
+    const pos = new Float32Array(dirs.length * 8 * 3)
+    const col = new Float32Array(dirs.length * 8 * 3)
+    const c = new THREE.Color()
     let o = 0
     for (const d of dirs) {
       const y = 0.25 + d.depth * 0.12
-      for (let i = 0; i < SEG; i++) {
-        const a0 = (i / SEG) * Math.PI * 2
-        const a1 = ((i + 1) / SEG) * Math.PI * 2
-        pos[o++] = worldX(d) + Math.cos(a0) * d.r
-        pos[o++] = y
-        pos[o++] = worldZ(d) + Math.sin(a0) * d.r
-        pos[o++] = worldX(d) + Math.cos(a1) * d.r
-        pos[o++] = y
-        pos[o++] = worldZ(d) + Math.sin(a1) * d.r
+      const x0 = d.x - HALF
+      const x1 = d.x + d.w - HALF
+      const z0 = d.y - HALF
+      const z1 = d.y + d.h - HALF
+      const corners: [number, number][] = [
+        [x0, z0],
+        [x1, z0],
+        [x1, z1],
+        [x0, z1],
+      ]
+      c.setHex(categoryHex(d.category)).lerp(OUTLINE_BASE, d.hidden || d.ignored ? 0.75 : 0.45)
+      for (let i = 0; i < 4; i++) {
+        const [ax, az] = corners[i]!
+        const [bx, bz] = corners[(i + 1) % 4]!
+        pos[o] = ax
+        pos[o + 1] = y
+        pos[o + 2] = az
+        pos[o + 3] = bx
+        pos[o + 4] = y
+        pos[o + 5] = bz
+        for (let k = 0; k < 6; k += 3) {
+          col[o + k] = c.r
+          col[o + k + 1] = c.g
+          col[o + k + 2] = c.b
+        }
+        o += 6
       }
     }
     const g = new THREE.BufferGeometry()
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3))
     return g
   }, [dirs])
   useEffect(() => () => geometry.dispose(), [geometry])
@@ -110,7 +171,7 @@ function DirOutlines({ dirs }: { dirs: LayoutNode[] }) {
     () =>
       new THREE.LineSegments(
         geometry,
-        new THREE.LineBasicMaterial({ color: 0x39445c, transparent: true, opacity: 0.55 })
+        new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.6 })
       ),
     [geometry]
   )
@@ -122,6 +183,20 @@ const tmpMatrix = new THREE.Matrix4()
 const tmpColor = new THREE.Color()
 const tmpHot = new THREE.Color()
 const Y_AXIS_QUAT = new THREE.Quaternion()
+
+/** Category-tinted base color, muted so replay heat still dominates. */
+function baseColorInto(out: THREE.Color, f: LayoutNode): void {
+  out.setHex(categoryHex(f.category)).lerp(BASE_COLOR, f.category === 'other' ? 0.8 : 0.45)
+  if (f.hidden || f.ignored) out.lerp(BASE_COLOR, 0.6)
+  // Slight per-file lightness variance so the base map has texture.
+  let hash = 0
+  for (let c = 0; c < f.path.length; c++) hash = (hash * 31 + f.path.charCodeAt(c)) >>> 0
+  out.offsetHSL(0, 0, ((hash % 100) / 100 - 0.5) * 0.05)
+}
+
+function blockScale(n: LayoutNode, dim: number): number {
+  return Math.max(dim - 1.2, Math.min(dim, 0.6))
+}
 
 function FileMeshes({ files }: { files: LayoutNode[] }) {
   const meshRef = useRef<THREE.InstancedMesh>(null)
@@ -137,18 +212,15 @@ function FileMeshes({ files }: { files: LayoutNode[] }) {
     heights.current = new Float32Array(files.length)
     wasHot.current = new Set()
     files.forEach((f, i) => {
-      const h = baseHeight(f.r)
+      const h = baseHeight(nodeR(f))
       heights.current[i] = h
       tmpMatrix.compose(
         new THREE.Vector3(worldX(f), h / 2, worldZ(f)),
         Y_AXIS_QUAT,
-        new THREE.Vector3(f.r * 0.88, h, f.r * 0.88)
+        new THREE.Vector3(blockScale(f, f.w), h, blockScale(f, f.h))
       )
       mesh.setMatrixAt(i, tmpMatrix)
-      // Slight per-file lightness variance so the base map has texture.
-      let hash = 0
-      for (let c = 0; c < f.path.length; c++) hash = (hash * 31 + f.path.charCodeAt(c)) >>> 0
-      tmpColor.copy(BASE_COLOR).offsetHSL(0, 0, ((hash % 100) / 100 - 0.5) * 0.06)
+      baseColorInto(tmpColor, f)
       mesh.setColorAt(i, tmpColor)
     })
     mesh.instanceMatrix.needsUpdate = true
@@ -163,17 +235,18 @@ function FileMeshes({ files }: { files: LayoutNode[] }) {
     const nowHot = new Set<number>()
     let matrixDirty = false
     files.forEach((f, i) => {
+      const r = nodeR(f)
       const heat = scene.heat.get(f.path) ?? 0
       const touches = scene.touched.get(f.path) ?? 0
       const isSelected = selected === f.path
 
-      const target = touches > 0 ? churnHeight(f.r, touches) : baseHeight(f.r)
+      const target = touches > 0 ? churnHeight(r, touches) : baseHeight(r)
       if (Math.abs(target - heights.current[i]!) > 0.05) {
         heights.current[i] = target
         tmpMatrix.compose(
           new THREE.Vector3(worldX(f), target / 2, worldZ(f)),
           Y_AXIS_QUAT,
-          new THREE.Vector3(f.r * 0.88, target, f.r * 0.88)
+          new THREE.Vector3(blockScale(f, f.w), target, blockScale(f, f.h))
         )
         mesh.setMatrixAt(i, tmpMatrix)
         matrixDirty = true
@@ -182,9 +255,7 @@ function FileMeshes({ files }: { files: LayoutNode[] }) {
       if (heat > 0.005 || isSelected) nowHot.add(i)
       else if (!wasHot.current.has(i)) return // stayed cold — no color write
 
-      let hash = 0
-      for (let c = 0; c < f.path.length; c++) hash = (hash * 31 + f.path.charCodeAt(c)) >>> 0
-      tmpColor.copy(BASE_COLOR).offsetHSL(0, 0, ((hash % 100) / 100 - 0.5) * 0.06)
+      baseColorInto(tmpColor, f)
       if (heat > 0.005) {
         tmpHot.setHex(sessionHex(scene.hotSession.get(f.path) ?? null))
         tmpColor.lerp(tmpHot, 0.25 + 0.75 * Math.min(1, Math.pow(heat, 0.6)))
@@ -220,7 +291,7 @@ function FileMeshes({ files }: { files: LayoutNode[] }) {
       onPointerOut={() => useStore.getState().setHover(null)}
       onClick={onClick}
     >
-      <cylinderGeometry args={[1, 1, 1, 20]} />
+      <boxGeometry args={[1, 1, 1]} />
       <meshLambertMaterial />
     </instancedMesh>
   )
@@ -241,7 +312,7 @@ function SessionLayer({ byPath }: { byPath: Map<string, LayoutNode> }) {
 }
 
 function topOf(n: LayoutNode, touches: number): THREE.Vector3 {
-  return new THREE.Vector3(worldX(n), churnHeight(n.r, touches) + 2, worldZ(n))
+  return new THREE.Vector3(worldX(n), churnHeight(nodeR(n), touches) + 2, worldZ(n))
 }
 
 function SessionMarker({

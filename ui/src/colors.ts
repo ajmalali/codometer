@@ -1,4 +1,18 @@
+import { CATEGORY_CSS, type Category } from '../../src/layout/categories.js'
+
 /** Deterministic per-session colors + shared palette (multi-session coloring, §8). */
+
+const catHexCache = new Map<Category, number>()
+
+/** Category color as a hex number for three.js materials. */
+export function categoryHex(cat: Category): number {
+  let h = catHexCache.get(cat)
+  if (h === undefined) {
+    h = parseInt(CATEGORY_CSS[cat].slice(1), 16)
+    catHexCache.set(cat, h)
+  }
+  return h
+}
 
 const hueCache = new Map<string, number>()
 

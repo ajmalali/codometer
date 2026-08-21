@@ -2,16 +2,18 @@ import { createHash } from 'node:crypto'
 import { readFileSync, existsSync, statSync } from 'node:fs'
 import { isAbsolute, relative, sep } from 'node:path'
 import { join } from 'node:path'
-import { buildIgnore, scanTree } from './scan.js'
+import { RepoIgnore, scanTree } from './scan.js'
 import { extractOutline } from './outline.js'
 import { extractImportSpecs, resolveImport, type ResolveContext } from './imports.js'
 import { diffOutlines, summarizeDiff } from './astdiff.js'
-import { computeLayout, type LayoutNode } from '../layout/pack.js'
+import { computeLayout, type LayoutNode } from '../layout/treemap.js'
 import { langForPath } from './lang.js'
 import type { FileEntry, FileOutline, ImportEdge, IndexSnapshot } from './types.js'
 
 /** Files bigger than this get listed but not parsed. */
 const MAX_PARSE_BYTES = 512 * 1024
+
+export type LayoutScope = 'relevant' | 'all'
 
 /**
  * The deterministic repo index (§7): file tree, symbol outlines, import
@@ -29,18 +31,20 @@ export class RepoIndexer {
   private outlines = new Map<string, FileOutline>()
   private importsByFile = new Map<string, string[]>() // raw specs, resolved lazily
   private goModule: string | null = null
-  private layoutCache: LayoutNode[] | null = null
+  private ig: RepoIgnore
+  private layoutCaches = new Map<LayoutScope, LayoutNode[]>()
   private importCache: ImportEdge[] | null = null
 
   constructor(root: string) {
     this.root = root
+    this.ig = new RepoIgnore(root)
   }
 
   async build(): Promise<void> {
     this.status = 'building'
-    const ig = buildIgnore(this.root)
+    this.ig = new RepoIgnore(this.root)
     this.goModule = readGoModule(this.root)
-    this.files = new Map(scanTree(this.root, ig).map((f) => [f.path, f]))
+    this.files = new Map(scanTree(this.root, this.ig).map((f) => [f.path, f]))
     for (const f of this.files.values()) {
       if (f.lang && f.size <= MAX_PARSE_BYTES) await this.parseFile(f.path)
     }
@@ -57,6 +61,12 @@ export class RepoIndexer {
   async update(path: string): Promise<string | null> {
     const rel = this.toRel(path)
     if (rel === null) return null
+    if (this.ig.isHeavy(rel)) return null
+    // An edited .gitignore can re-scope the whole tree — rebuild from scratch.
+    if (rel === '.gitignore' || rel.endsWith('/.gitignore')) {
+      void this.build()
+      return null
+    }
     const abs = join(this.root, rel)
 
     if (!existsSync(abs)) return this.remove(rel)
@@ -67,7 +77,10 @@ export class RepoIndexer {
     } catch {
       return this.remove(rel)
     }
-    this.files.set(rel, { path: rel, size, lang: langForPath(rel) })
+    const entry: FileEntry = { path: rel, size, lang: langForPath(rel) }
+    if (rel.split('/').some((s) => s.startsWith('.'))) entry.hidden = true
+    if (this.ig.ignores(rel, false)) entry.ignored = true
+    this.files.set(rel, entry)
     this.invalidate()
 
     const before = this.outlines.get(rel)?.symbols ?? []
@@ -89,6 +102,7 @@ export class RepoIndexer {
   private async parseFile(rel: string): Promise<boolean> {
     const entry = this.files.get(rel)
     if (!entry?.lang || entry.size > MAX_PARSE_BYTES) return false
+    if (entry.ignored) return false // vendored/generated: listed, never parsed
     let content: string
     try {
       content = readFileSync(join(this.root, rel), 'utf8')
@@ -138,8 +152,13 @@ export class RepoIndexer {
     }
   }
 
-  fileList(): FileEntry[] {
-    return [...this.files.values()].sort((a, b) => (a.path < b.path ? -1 : 1))
+  /**
+   * 'relevant' (default) excludes hidden and git-ignored files — what the map
+   * shows out of the box; 'all' is everything scanned (the UI toggle).
+   */
+  fileList(scope: LayoutScope = 'relevant'): FileEntry[] {
+    const all = [...this.files.values()].sort((a, b) => (a.path < b.path ? -1 : 1))
+    return scope === 'all' ? all : all.filter((f) => !f.hidden && !f.ignored)
   }
 
   outline(path: string): FileOutline | null {
@@ -165,15 +184,19 @@ export class RepoIndexer {
     return this.importCache
   }
 
-  layout(): LayoutNode[] {
-    this.layoutCache ??= computeLayout(this.fileList())
-    return this.layoutCache
+  layout(scope: LayoutScope = 'relevant'): LayoutNode[] {
+    let cached = this.layoutCaches.get(scope)
+    if (!cached) {
+      cached = computeLayout(this.fileList(scope))
+      this.layoutCaches.set(scope, cached)
+    }
+    return cached
   }
 
   // ---- internals ---------------------------------------------------------
 
   private invalidate(): void {
-    this.layoutCache = null
+    this.layoutCaches.clear()
     this.importCache = null
   }
 

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { computeLayout, LAYOUT_SIZE } from '../src/layout/pack.js'
+import { computeLayout, LAYOUT_SIZE } from '../src/layout/treemap.js'
 import type { FileEntry } from '../src/index/types.js'
 
 const f = (path: string, size = 100): FileEntry => ({ path, size, lang: null })
@@ -31,77 +31,76 @@ test('layout is input-order independent', () => {
   assert.deepEqual(computeLayout(rotated), computeLayout(FIXTURE))
 })
 
-test('every node lies inside its parent circle; siblings do not overlap', () => {
+test('every node lies inside its parent rect; siblings do not overlap', () => {
   const nodes = computeLayout(FIXTURE)
   const byPath = new Map(nodes.map((n) => [n.path, n]))
   const parentOf = (p: string) => byPath.get(p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '')!
+  const EPS = 1e-6
   for (const n of nodes) {
     if (n.path === '') continue
     const parent = parentOf(n.path)
-    const d = Math.hypot(n.x - parent.x, n.y - parent.y)
-    assert.ok(d + n.r <= parent.r + 1e-6, `${n.path} escapes ${parent.path || '<root>'}`)
+    assert.ok(n.x >= parent.x - EPS, `${n.path} escapes ${parent.path || '<root>'} (left)`)
+    assert.ok(n.y >= parent.y - EPS, `${n.path} escapes ${parent.path || '<root>'} (top)`)
+    assert.ok(n.x + n.w <= parent.x + parent.w + EPS, `${n.path} escapes (right)`)
+    assert.ok(n.y + n.h <= parent.y + parent.h + EPS, `${n.path} escapes (bottom)`)
   }
   for (const a of nodes)
     for (const b of nodes) {
-      if (a.path >= b.path) continue
+      if (a.path >= b.path || a.path === '' || b.path === '') continue
       const sameParent = parentOf(a.path)?.path === parentOf(b.path)?.path
-      if (!sameParent || a.path === '' || b.path === '') continue
-      const d = Math.hypot(a.x - b.x, a.y - b.y)
-      assert.ok(d + 1e-6 >= a.r + b.r, `${a.path} overlaps ${b.path}`)
+      if (!sameParent) continue
+      const separated =
+        a.x + a.w <= b.x + EPS ||
+        b.x + b.w <= a.x + EPS ||
+        a.y + a.h <= b.y + EPS ||
+        b.y + b.h <= a.y + EPS
+      assert.ok(separated, `${a.path} overlaps ${b.path}`)
     }
 })
 
-test('bigger files get bigger circles', () => {
+test('bigger files get bigger rectangles', () => {
   const nodes = computeLayout(FIXTURE)
-  const byPath = new Map(nodes.map((n) => [n.path, n]))
-  assert.ok(byPath.get('src/ui/index.html')!.r > byPath.get('package.json')!.r)
-  assert.ok(byPath.get('src/adapters/claude/parse.ts')!.r > byPath.get('src/adapters/claude/index.ts')!.r)
+  const area = (p: string) => {
+    const n = nodes.find((x) => x.path === p)!
+    return n.w * n.h
+  }
+  assert.ok(area('src/ui/index.html') > area('package.json'))
+  assert.ok(area('src/adapters/claude/parse.ts') > area('src/adapters/claude/index.ts'))
 })
 
-test('a change in one subtree preserves a sibling subtree\'s internal arrangement', () => {
-  const before = computeLayout(FIXTURE)
-  const after = computeLayout([...FIXTURE, f('test/layout.test.ts', 3000), f('test/imports.test.ts', 2500)])
-
-  // src/'s children keep the same arrangement relative to src/'s own frame
-  const frame = (nodes: typeof before, dirPath: string) => {
-    const byPath = new Map(nodes.map((n) => [n.path, n]))
-    const dir = byPath.get(dirPath)!
-    return nodes
-      .filter((n) => n.path.startsWith(dirPath + '/'))
-      .map((n) => ({
-        path: n.path,
-        dx: (n.x - dir.x) / dir.r,
-        dy: (n.y - dir.y) / dir.r,
-        rr: n.r / dir.r,
-      }))
-  }
-  const beforeFrame = frame(before, 'src')
-  const afterFrame = frame(after, 'src')
-  assert.equal(beforeFrame.length, afterFrame.length)
-  for (let i = 0; i < beforeFrame.length; i++) {
-    const b = beforeFrame[i]!
-    const a = afterFrame[i]!
-    assert.equal(a.path, b.path)
-    assert.ok(Math.abs(a.dx - b.dx) < 0.01, `${b.path} dx drifted: ${b.dx} → ${a.dx}`)
-    assert.ok(Math.abs(a.dy - b.dy) < 0.01, `${b.path} dy drifted: ${b.dy} → ${a.dy}`)
-    assert.ok(Math.abs(a.rr - b.rr) < 0.01, `${b.path} radius ratio drifted`)
-  }
-})
-
-test('growing a file does not reshuffle sibling order (name-sorted, not size-sorted)', () => {
+test('growing a file does not add or drop paths (name-sorted, not size-sorted)', () => {
   const grown = FIXTURE.map((e) => (e.path === 'src/store.ts' ? { ...e, size: 50_000 } : e))
   const before = computeLayout(FIXTURE)
   const after = computeLayout(grown)
-  // all paths still present, none dropped or added
   assert.deepEqual(after.map((n) => n.path), before.map((n) => n.path))
 })
 
-test('layout fits the canvas and root is centered', () => {
+test('layout fills the canvas and nodes carry categories', () => {
   const nodes = computeLayout(FIXTURE)
   const root = nodes.find((n) => n.path === '')!
-  assert.equal(root.x, LAYOUT_SIZE / 2)
-  assert.equal(root.y, LAYOUT_SIZE / 2)
-  assert.ok(root.r <= LAYOUT_SIZE / 2 + 1e-6)
+  assert.equal(root.x, 0)
+  assert.equal(root.y, 0)
+  assert.equal(root.w, LAYOUT_SIZE)
+  assert.equal(root.h, LAYOUT_SIZE)
+  const byPath = new Map(nodes.map((n) => [n.path, n]))
+  assert.equal(byPath.get('src/cli.ts')!.category, 'source')
+  assert.equal(byPath.get('test/parse.test.ts')!.category, 'test')
+  assert.equal(byPath.get('README.md')!.category, 'docs')
+  assert.equal(byPath.get('package.json')!.category, 'config')
+})
+
+test('hidden/ignored flags propagate from file entries to layout nodes', () => {
+  const files: FileEntry[] = [
+    { ...f('src/main.ts'), },
+    { ...f('.github/workflows/ci.yml'), hidden: true },
+    { ...f('secrets.env'), ignored: true },
+  ]
+  const nodes = computeLayout(files)
+  const byPath = new Map(nodes.map((n) => [n.path, n]))
+  assert.equal(byPath.get('src/main.ts')!.hidden, undefined)
+  assert.equal(byPath.get('.github')!.hidden, true) // dir inferred from dot segment
+  assert.equal(byPath.get('.github/workflows/ci.yml')!.hidden, true)
+  assert.equal(byPath.get('secrets.env')!.ignored, true)
 })
 
 test('empty file list yields just a root', () => {

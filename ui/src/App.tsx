@@ -1,10 +1,12 @@
-import { useEffect } from 'react'
+import { useEffect, useMemo } from 'react'
 import { computeScene } from '../../src/replay/scene.js'
 import { computeAnalytics } from '../../src/analytics/analytics.js'
+import { CATEGORY_LABEL } from '../../src/layout/categories.js'
 import { boot, useStore } from './store.js'
 import { MapCanvas } from './Map.js'
 import { Timeline } from './Timeline.js'
 import { SidePanel } from './SidePanel.js'
+import { FileTree } from './FileTree.js'
 import { Legend, Ticker } from './Ticker.js'
 import { Alerts } from './Alerts.js'
 
@@ -15,6 +17,11 @@ export function App() {
   const events = useStore((s) => s.events)
   const hover = useStore((s) => s.hover)
   const live = useStore((s) => s.live)
+  const layout = useStore((s) => s.layout)
+  const categoryByPath = useMemo(
+    () => new Map(layout.map((n) => [n.path, n.category])),
+    [layout]
+  )
 
   useEffect(() => {
     void boot()
@@ -61,11 +68,15 @@ export function App() {
       <Legend />
       <Alerts />
       <Ticker />
+      <FileTree />
       <SidePanel />
       <Timeline />
       {hover && (
         <div className="tooltip" style={{ left: hover.x + 14, top: hover.y + 10 }}>
           {hover.path}
+          {categoryByPath.has(hover.path) && (
+            <span className="dim"> · {CATEGORY_LABEL[categoryByPath.get(hover.path)!]}</span>
+          )}
         </div>
       )}
     </div>

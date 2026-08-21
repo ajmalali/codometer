@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { AgentEvent } from '../../src/types.js'
 import type { ImportEdge } from '../../src/index/types.js'
-import type { LayoutNode } from '../../src/layout/pack.js'
+import type { LayoutNode } from '../../src/layout/treemap.js'
 import { computeScene, type Scene } from '../../src/replay/scene.js'
 import { centralityFromImports, type Analytics } from '../../src/analytics/analytics.js'
 
@@ -17,8 +17,13 @@ export type WsState = 'connecting' | 'live' | 'closed'
 
 interface State {
   meta: Meta | null
+  /** Active layout — relevant files only, or everything when showHidden. */
   layout: LayoutNode[]
   layoutStatus: 'loading' | 'building' | 'ready'
+  /** Show hidden (dot) and git-ignored files on the map and in the tree. */
+  showHidden: boolean
+  /** Camera fly-to request; nonce lets the same path re-trigger. */
+  flyTo: { path: string; nonce: number } | null
   /** Sorted ascending by (ts, id) — the replay core's contract. */
   events: AgentEvent[]
   scene: Scene | null
@@ -42,12 +47,20 @@ interface State {
   setScrub: (t: number) => void
   goLive: () => void
   setDomain: (d: [number, number] | null) => void
+  toggleHidden: () => void
+  requestFly: (path: string) => void
 }
+
+/** Per-scope layout cache — 'all' is fetched lazily on first toggle. */
+const layoutCache = new Map<'relevant' | 'all', LayoutNode[]>()
+let flyNonce = 0
 
 export const useStore = create<State>((set, get) => ({
   meta: null,
   layout: [],
   layoutStatus: 'loading',
+  showHidden: false,
+  flyTo: null,
   events: [],
   scene: null,
   analytics: null,
@@ -72,6 +85,15 @@ export const useStore = create<State>((set, get) => ({
   },
   goLive: () => set({ live: true }),
   setDomain: (domain) => set({ domain }),
+  toggleHidden: () => {
+    const showHidden = !get().showHidden
+    const scope = showHidden ? 'all' : 'relevant'
+    set({ showHidden })
+    const cached = layoutCache.get(scope)
+    if (cached) set({ layout: cached })
+    else void fetchLayout(scope)
+  },
+  requestFly: (path) => set({ flyTo: { path, nonce: ++flyNonce } }),
 }))
 
 export function playheadT(s: Pick<State, 'live' | 'scrubT'>): number {
@@ -109,16 +131,21 @@ export async function boot(): Promise<void> {
   useStore.setState({ events })
 
   connectWs()
-  void pollLayout()
+  void fetchLayout('relevant')
 }
 
-async function pollLayout(): Promise<void> {
+/** Poll until the index is ready, then cache and (if current scope) apply. */
+async function fetchLayout(scope: 'relevant' | 'all'): Promise<void> {
   for (;;) {
     try {
-      const res: { status: 'building' | 'ready'; nodes: LayoutNode[] } = await (await fetch('/api/layout')).json()
+      const res: { status: 'building' | 'ready'; nodes: LayoutNode[] } = await (
+        await fetch(`/api/layout?scope=${scope}`)
+      ).json()
       if (res.status === 'ready' && res.nodes.length) {
-        useStore.setState({ layout: res.nodes, layoutStatus: 'ready' })
-        void loadCentrality(res.nodes)
+        layoutCache.set(scope, res.nodes)
+        const wantScope = useStore.getState().showHidden ? 'all' : 'relevant'
+        if (wantScope === scope) useStore.setState({ layout: res.nodes, layoutStatus: 'ready' })
+        if (scope === 'relevant') void loadCentrality(res.nodes)
         return
       }
       useStore.setState({ layoutStatus: 'building' })

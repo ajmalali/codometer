@@ -33,8 +33,18 @@ test('indexer: build, outlines, imports, layout, incremental update', async (t) 
 
   const snap = indexer.snapshot()
   assert.equal(snap.status, 'ready')
+  // default scope hides dotfiles and git-ignored files; 'all' lists them flagged
   const paths = indexer.fileList().map((f) => f.path)
-  assert.deepEqual(paths, ['.gitignore', 'README.md', 'src/main.ts', 'src/util.ts'])
+  assert.deepEqual(paths, ['README.md', 'src/main.ts', 'src/util.ts'])
+  const all = indexer.fileList('all')
+  assert.deepEqual(
+    all.map((f) => f.path),
+    ['.gitignore', 'README.md', 'ignored.txt', 'src/main.ts', 'src/util.ts']
+  )
+  assert.equal(all.find((f) => f.path === '.gitignore')!.hidden, true)
+  assert.equal(all.find((f) => f.path === 'ignored.txt')!.ignored, true)
+  assert.ok(indexer.layout('all').some((n) => n.path === 'ignored.txt'))
+  assert.ok(!indexer.layout().some((n) => n.path === 'ignored.txt'))
 
   // outlines
   const outline = indexer.outline('src/util.ts')!

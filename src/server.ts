@@ -87,7 +87,8 @@ export function startServer(opts: {
 
   app.get('/api/layout', (c) => {
     if (!opts.indexer) return c.json({ nodes: [] }, 503)
-    return c.json({ status: opts.indexer.status, nodes: opts.indexer.layout() })
+    const scope = c.req.query('scope') === 'all' ? 'all' : 'relevant'
+    return c.json({ status: opts.indexer.status, nodes: opts.indexer.layout(scope) })
   })
 
   const analyticsOpts = (): AnalyticsOpts => {

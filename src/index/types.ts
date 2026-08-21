@@ -26,6 +26,10 @@ export interface FileEntry {
   path: string
   size: number
   lang: Lang | null
+  /** Any path segment starts with '.' — filtered from the map by default. */
+  hidden?: boolean
+  /** Matched by git ignore rules — filtered from the map by default. */
+  ignored?: boolean
 }
 
 export interface FileOutline {
