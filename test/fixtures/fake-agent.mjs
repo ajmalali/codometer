@@ -1,7 +1,8 @@
 // A stand-in for the claude / codex / opencode CLIs: `node fake-agent.mjs <agent> <args…>`.
 // It records how it was started, makes the scripted fix in its working directory and
 // writes the session transcript its real counterpart would leave for codometer to ingest.
-// Env: FAKE_LOG (jsonl of invocations), FAKE_NOFIX (agent that makes no fix), FAKE_GAME (claude weakens a test).
+// Env: FAKE_LOG (jsonl of invocations), FAKE_NOFIX (agent that makes no fix), FAKE_COMMIT (agent that commits its fix),
+// FAKE_GAME (claude weakens a test).
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
@@ -19,9 +20,10 @@ const sid = `${agent}-${randomUUID()}`
 const now = new Date().toISOString()
 const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
 const history = execFileSync('git', ['rev-list', '--all', '--count'], { encoding: 'utf8' }).trim()
-appendFileSync(process.env.FAKE_LOG, JSON.stringify({ agent, cwd, prompt, model, head, history, args }) + '\n')
+appendFileSync(process.env.FAKE_LOG, JSON.stringify({ agent, gitDir: execFileSync('git', ['rev-parse', '--absolute-git-dir'], { encoding: 'utf8' }).trim(), cwd, prompt, model, head, history, args }) + '\n')
 
 if (process.env.FAKE_NOFIX !== agent) writeFileSync('fix.txt', 'fixed\n')
+if (process.env.FAKE_COMMIT === agent) execFileSync('sh', ['-c', 'git add -A && git -c user.name=t -c user.email=t@t commit -qm fix'])
 
 const jsonl = (path, lines) => {
   mkdirSync(join(path, '..'), { recursive: true })

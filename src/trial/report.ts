@@ -13,6 +13,8 @@ export interface RunResult {
   testGaming: string[]
   sessions: string[]
   agentExit: number | null
+  /** Set when the run could not be graded (e.g. its session could not be read). */
+  error?: string
 }
 
 export interface TrialMeta {

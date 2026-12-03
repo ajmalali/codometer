@@ -114,6 +114,7 @@ test('several agents each run in their own worktree with the same prompt and the
   const calls = t.invocations()
   assert.equal(calls.length, 6)
   assert.equal(new Set(calls.map((c) => c.cwd)).size, 6)
+  assert.equal(new Set(calls.map((c) => c.gitDir)).size, 6) // no shared refs or stash between runs
   assert.deepEqual([...new Set(calls.map((c) => c.prompt))], [ISSUE])
   assert.deepEqual(
     Object.fromEntries(calls.map((c) => [c.agent, c.model])),
@@ -132,8 +133,16 @@ test('several agents each run in their own worktree with the same prompt and the
   )
 })
 
+test('trial resolves a short base commit on a URL repo', async () => {
+  const t = setup()
+  const results = await runTrial(t.opts({ repo: `file://${t.repo}`, base: t.base.slice(0, 7), reference: t.fix.slice(0, 7) }))
+
+  assert.deepEqual(results.map((r) => [r.run, r.verify]), [['claude-code-1', 'passed']])
+  assert.equal(t.invocations()[0].head, t.base)
+})
+
 test('report.md and results.jsonl give one graded line per run, and the sessions land in the event log', async () => {
-  const t = setup({ FAKE_GAME: '1' })
+  const t = setup({ FAKE_GAME: '1', FAKE_COMMIT: 'codex' })
   const results = await runTrial(t.opts({ agents: ['claude-code', 'codex'] }))
 
   const lines: RunResult[] = readFileSync(join(t.dir, 'out/results.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
@@ -145,7 +154,8 @@ test('report.md and results.jsonl give one graded line per run, and the sessions
   )
   assert.ok(Math.abs(claude.costUsd! - 0.0105) < 1e-9) // 1000 in + 500 out at $3 / $15 per million
   assert.ok(claude.wallMs >= 0)
-  assert.deepEqual([codex.agent, codex.testGaming, codex.costUsd! > 0], ['codex', [], true])
+  // codex committed its fix, so the working tree is clean: files still count against the base
+  assert.deepEqual([codex.agent, codex.testGaming, codex.costUsd! > 0, codex.filesChanged], ['codex', [], true, ['fix.txt']])
 
   const report = readFileSync(join(t.dir, 'out/report.md'), 'utf8')
   assert.match(report, /\| claude-code \| claude-sonnet-5-5 \| 1 \| 1\/1 \| \$0\.0105 \|/)

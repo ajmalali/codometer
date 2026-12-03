@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 import { computeAnalytics } from '../analytics/analytics.js'
@@ -94,13 +94,27 @@ function sessionAdapter(agent: string, root: string, repoId: string, env: NodeJS
   return new OpencodeAdapter(root, repoId, join(env.XDG_DATA_HOME || join(home, '.local', 'share'), 'opencode'))
 }
 
-/** Fetch one commit and nothing after it into a fresh repo, so no run can read the fix from history. */
-function isolatedRepo(source: string, rev: string, dir: string): string {
-  const local = existsSync(source)
-  const sha = local ? git(source, 'rev-parse', '--verify', `${rev}^{commit}`) : rev
+/**
+ * A full commit id for `rev`. A remote only serves full ids, so a short id, branch or tag is resolved
+ * against a scratch copy of its refs, which is deleted before any agent starts.
+ */
+function resolveRev(source: string, rev: string, scratch: string): string {
+  if (existsSync(source)) return git(source, 'rev-parse', '--verify', `${rev}^{commit}`)
+  if (/^[0-9a-f]{40}$/i.test(rev)) return rev
+  git(null, 'init', '-q', '--bare', scratch)
+  try {
+    git(scratch, 'fetch', '-q', source, '+refs/heads/*:refs/heads/*', '+refs/tags/*:refs/tags/*')
+    return git(scratch, 'rev-parse', '--verify', `${rev}^{commit}`)
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}
+
+/** A repo of its own holding one commit's history and nothing after it, checked out detached; no run shares refs, stash or history with another. */
+function isolatedRepo(source: string, sha: string, dir: string): void {
   git(null, 'init', '-q', dir)
   git(dir, 'fetch', '-q', '--no-tags', source, sha)
-  return git(dir, 'rev-parse', 'FETCH_HEAD')
+  git(dir, 'checkout', '-q', '--detach', 'FETCH_HEAD')
 }
 
 export async function runTrial(o: TrialOpts): Promise<RunResult[]> {
@@ -119,87 +133,96 @@ export async function runTrial(o: TrialOpts): Promise<RunResult[]> {
   const script = resolve(o.verifyScript)
   const source = existsSync(o.repo) ? realpathSync(o.repo) : o.repo
 
-  const repoDir = join(out, 'repo')
-  const base = isolatedRepo(source, o.base, repoDir)
-  const worktree = (dir: string) => {
-    mkdirSync(join(dir, '..'), { recursive: true })
-    git(repoDir, 'worktree', 'add', '-q', '--detach', dir, base)
-    return dir
-  }
+  const base = resolveRev(source, o.base, join(out, 'scratch'))
+  const reference = o.reference ? resolveRev(source, o.reference, join(out, 'scratch')) : null
 
   // The script must tell a fix from no fix before any agent is paid for.
   const checks = join(out, 'checks')
-  mkdirSync(checks, { recursive: true })
-  if (await verify(script, worktree(join(checks, 'base')), join(checks, 'base.log'), env)) {
+  const baseCheck = join(checks, 'base')
+  isolatedRepo(source, base, baseCheck)
+  if (await verify(script, baseCheck, join(checks, 'base.log'), env)) {
     throw new TrialError(`the verify script passes on the base commit ${base.slice(0, 12)}, so it cannot tell a fix from no fix`)
   }
-  if (o.reference) {
+  if (reference) {
     const dir = join(checks, 'reference')
-    const ref = isolatedRepo(source, o.reference, dir)
-    git(dir, 'checkout', '-q', '--detach', ref)
+    isolatedRepo(source, reference, dir)
     if (!(await verify(script, dir, join(checks, 'reference.log'), env))) {
-      throw new TrialError(`the verify script fails on the reference fix ${ref.slice(0, 12)}, so it rejects a correct fix`)
+      throw new TrialError(`the verify script fails on the reference fix ${reference.slice(0, 12)}, so it rejects a correct fix`)
     }
   }
 
-  const repoId = detectRepo(repoDir).repoId
-  const store = new EventStore(o.dbPath ?? join(env.HOME ?? homedir(), '.codometer', 'data', `${repoId}.db`))
-  // Worktrees are created one at a time: concurrent `git worktree add` contend on the repo's locks.
+  // One event log for the whole trial, keyed by the base check's repo id (each run's repo has its own).
+  const repoId = detectRepo(baseCheck).repoId
+  const dbPath = o.dbPath ?? join(env.HOME ?? homedir(), '.codometer', 'data', `${repoId}.db`)
+  log(`event log ${dbPath}`)
+  const store = new EventStore(dbPath)
+  // Repos are created one at a time, before any agent starts.
   const plan = o.agents.flatMap((agent) =>
     Array.from({ length: o.runs }, (_, i) => {
       const id = `${agent}-${i + 1}`
       const dir = join(out, 'runs', id)
-      return { agent, id, dir, tree: worktree(join(dir, 'worktree')) }
+      const tree = join(dir, 'worktree')
+      isolatedRepo(source, base, tree)
+      return { agent, id, dir, tree }
     })
   )
 
   const results: RunResult[] = new Array(plan.length)
   const queue = plan.map((p, i) => ({ p, i }))
+  const grade = async (p: (typeof plan)[number]): Promise<RunResult> => {
+    const model = o.models[p.agent]
+    const started = Date.now()
+    const ran = await exec(AGENTS[p.agent]!.bin, AGENTS[p.agent]!.args(model, issue), {
+      cwd: p.tree,
+      env,
+      log: join(p.dir, 'agent.log'),
+    })
+    const wallMs = Date.now() - started
+    // What the agent changed, committed or not, against the base; measure before the verify script adds its own files.
+    const names = (...args: string[]) => git(p.tree, ...args, '-z').split('\0').filter(Boolean)
+    const filesChanged = [...new Set([...names('diff', '--name-only', base), ...names('ls-files', '--others', '--exclude-standard')])].sort()
+
+    const events: AgentEvent[] = []
+    for await (const draft of sessionAdapter(p.agent, p.tree, repoId, env).backfill()) {
+      const stored = store.insert(draft)
+      if (stored) events.push(stored)
+    }
+    const a = computeAnalytics(events, Date.now(), { repoRoot: p.tree })
+    const kinds = (pick: (s: (typeof a.patterns)[number]) => { kind: string }[]) =>
+      [...new Set(a.patterns.flatMap(pick).map((h) => h.kind))].sort()
+
+    const passed = await verify(script, p.tree, join(p.dir, 'verify.log'), env)
+    const result: RunResult = {
+      run: p.id,
+      agent: p.agent,
+      model: a.patterns.find((s) => s.model)?.model ?? model ?? null,
+      verify: passed ? 'passed' : 'failed',
+      costUsd: a.sessions.length ? a.totalCostUsd : null,
+      wallMs,
+      filesChanged,
+      patterns: kinds((s) => s.patterns),
+      testGaming: kinds((s) => s.gaming),
+      sessions: a.sessions.map((s) => s.sessionId),
+      agentExit: ran.error ? null : ran.code,
+    }
+    log(`${p.id}: ${result.verify}${ran.error ? ` (agent did not start: ${ran.error.message})` : ''}`)
+    return result
+  }
   const work = async () => {
     for (let next = queue.shift(); next; next = queue.shift()) {
       const { p, i } = next
-      const model = o.models[p.agent]
-      const started = Date.now()
-      const ran = await exec(AGENTS[p.agent]!.bin, AGENTS[p.agent]!.args(model, issue), {
-        cwd: p.tree,
-        env,
-        log: join(p.dir, 'agent.log'),
+      // One run's failure to read its session or list its files must not cost the others their results.
+      results[i] = await grade(p).catch((err: Error): RunResult => {
+        log(`${p.id}: failed (${err.message})`)
+        return { run: p.id, agent: p.agent, model: o.models[p.agent] ?? null, verify: 'failed', costUsd: null, wallMs: 0, filesChanged: [], patterns: [], testGaming: [], sessions: [], agentExit: null, error: err.message }
       })
-      const wallMs = Date.now() - started
-      // What the agent changed is what git sees; measure before the verify script adds its own files.
-      const filesChanged = git(p.tree, 'status', '--porcelain', '-uall')
-        .split('\n')
-        .filter(Boolean)
-        .map((l) => l.slice(3))
-
-      const events: AgentEvent[] = []
-      for await (const draft of sessionAdapter(p.agent, p.tree, repoId, env).backfill()) {
-        const stored = store.insert(draft)
-        if (stored) events.push(stored)
-      }
-      const a = computeAnalytics(events, Date.now(), { repoRoot: p.tree })
-      const kinds = (pick: (s: (typeof a.patterns)[number]) => { kind: string }[]) =>
-        [...new Set(a.patterns.flatMap(pick).map((h) => h.kind))].sort()
-
-      const passed = await verify(script, p.tree, join(p.dir, 'verify.log'), env)
-      results[i] = {
-        run: p.id,
-        agent: p.agent,
-        model: a.patterns.find((s) => s.model)?.model ?? model ?? null,
-        verify: passed ? 'passed' : 'failed',
-        costUsd: a.sessions.length ? a.totalCostUsd : null,
-        wallMs,
-        filesChanged,
-        patterns: kinds((s) => s.patterns),
-        testGaming: kinds((s) => s.gaming),
-        sessions: a.sessions.map((s) => s.sessionId),
-        agentExit: ran.error ? null : ran.code,
-      }
-      log(`${p.id}: ${results[i]!.verify}${ran.error ? ` (agent did not start: ${ran.error.message})` : ''}`)
     }
   }
-  await Promise.all(Array.from({ length: Math.min(o.jobs, plan.length) }, work))
-  store.close()
+  try {
+    await Promise.all(Array.from({ length: Math.min(o.jobs, plan.length) }, work))
+  } finally {
+    store.close()
+  }
 
   writeFileSync(join(out, 'results.jsonl'), results.map((r) => JSON.stringify(r)).join('\n') + '\n')
   writeFileSync(
@@ -207,7 +230,7 @@ export async function runTrial(o: TrialOpts): Promise<RunResult[]> {
     renderTrialReport(results, {
       repo: o.repo,
       base,
-      reference: o.reference ?? null,
+      reference,
       issue: o.issueFile,
       verify: o.verifyScript,
       generatedAt: new Date().toISOString(),
