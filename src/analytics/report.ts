@@ -84,6 +84,16 @@ export function renderReport(input: ReportInput): string {
   for (const a of alerts) push(`- ${alertLine(a)}`)
   push()
 
+  const found = input.analytics.patterns.find((p) => p.sessionId === s.sessionId)
+  push(`## Patterns (${found?.patterns.length ?? 0})`)
+  push()
+  push(`Outcome: ${found?.outcome ?? 'none'} (result of the last test command).`)
+  push()
+  if (!found?.patterns.length) push(`None.`)
+  for (const p of found?.patterns ?? [])
+    push(`- ${time(p.ts)} **${p.kind}** — ${p.message} (events: ${p.eventIds.map((id) => `\`${id}\``).join(', ')})`)
+  push()
+
   if (commands.length > 0) {
     push(`## Test & build commands`)
     push()
