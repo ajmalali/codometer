@@ -85,6 +85,34 @@ test('test-removed: commenting a test out, or renaming a test file out of the su
   assert.deepEqual(gaming([...run(1, false), kept]), [])
 })
 
+test('test-removed: a removed test attribute is a removal, and never pairs with a function in another hunk', () => {
+  const twoHunks = (path: string, first: string, second: string) =>
+    ev('file.edit', 5, {
+      path,
+      payload: {
+        hunks: [
+          { oldStart: 2, newStart: 2, lines: [' ctx', `-${first}`] },
+          { oldStart: 40, newStart: 39, lines: [' ctx', `-${second}`, ' ctx'] },
+        ],
+      },
+    })
+  for (const [path, attr, fn] of [
+    ['tests/a.rs', '    #[test]', 'fn helper() {}'],
+    ['src/test/java/ATest.java', '    @Test', '    void helper() {}'],
+  ] as const) {
+    let flags: ReturnType<typeof gaming> = []
+    assert.doesNotThrow(() => (flags = gaming(afterFailure(twoHunks(path, attr, fn)))))
+    assert.ok(!flags.some((f) => f.test === 'helper'), `${path}: helper was never a test`)
+  }
+
+  const unmarked = ev('file.edit', 5, {
+    path: 'tests/a.rs',
+    payload: { hunks: [{ oldStart: 10, newStart: 10, lines: [' ctx', '-#[test]', ' fn adds() {', '     assert_eq!(add(1, 2), 3);', ' }'] }] },
+  })
+  const [flag] = gaming(afterFailure(unmarked))
+  assert.deepEqual([flag?.kind, flag?.test], ['test-removed', 'adds'])
+})
+
 test('test-removed: moving or renaming a test case is not a removal', () => {
   const moved = move(5, 'a.test.ts', ["it('a', () => {", '  expect(1).toBe(1)', '})'])
   assert.deepEqual(gaming([...run(1, false), moved]), [])

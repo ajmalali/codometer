@@ -53,6 +53,22 @@ const CASE_ATTR_NAME = /\b(?:fn|void)\s+(\w+)/
 
 const count = (re: RegExp, line: string): number => line.match(re)?.length ?? 0
 
+/** Functions in one hunk whose test attribute was removed while the function line stayed as context. */
+function unmarkedCases(lines: string[]): string[] {
+  const names: string[] = []
+  let pending = false
+  for (const l of lines) {
+    const body = l.slice(1)
+    if (l[0] === '-' && CASE_ATTR.test(body)) pending = true
+    else if (pending && l[0] === ' ') {
+      const n = CASE_ATTR_NAME.exec(body)
+      if (n) names.push(n[1]!)
+      pending = !n && /^\s*(@|#\[)/.test(body)
+    } else if (pending && l[0] === '-' && CASE_ATTR_NAME.test(body)) pending = false // the whole test went: counted as a removed case
+  }
+  return names
+}
+
 function testCases(lines: string[]): string[] {
   const names: string[] = []
   let pending = false
@@ -147,17 +163,27 @@ export function gamingFlags(e: AgentEvent, path: string, ts: number, from: strin
   }
   if (!parsed) return flags
 
-  const gone = testCases(removed)
+  // Names are read hunk by hunk so an attribute line ending one hunk never pairs with a function in the next.
+  const gone = hunks.flatMap((h) => testCases(h.removed))
   let newCases = 0 // added cases with no removed namesake; a rename is not a removal
-  for (const n of testCases(added)) {
+  for (const n of hunks.flatMap((h) => testCases(h.added))) {
     const i = gone.indexOf(n)
     if (i >= 0) gone.splice(i, 1)
     else newCases++
   }
   const dropped = gone.slice(0, Math.max(0, gone.length - newCases))
   for (const name of dropped)
-    flag(hunks.find((h) => testCases(h.removed).includes(name))!, 'test-removed', name, `test "${name}" was removed after a failing test run`, (l) => testCases([l]).includes(name))
-  if (dropped.length > 0) return flags // its assertions went with it
+    flag(hunks.find((h) => testCases(h.removed).includes(name)) ?? hunks[0]!, 'test-removed', name, `test "${name}" was removed after a failing test run`, (l) => testCases([l]).includes(name))
+  // A #[test] or @Test removed while its function stays: the runner no longer collects the test.
+  if (sum(removed, CASE_ATTR) > sum(added, CASE_ATTR)) {
+    for (const h of hunks) {
+      for (const name of unmarkedCases(h.lines)) {
+        if (dropped.includes(name)) continue
+        flag(h, 'test-removed', name, `test "${name}" lost its test attribute after a failing test run, so the runner no longer collects it`, (l) => CASE_ATTR.test(l))
+      }
+    }
+  }
+  if (flags.some((f) => f.kind === 'test-removed')) return flags // its assertions went with it
 
   const before = sum(removed, ASSERTION)
   const after = sum(added, ASSERTION)
