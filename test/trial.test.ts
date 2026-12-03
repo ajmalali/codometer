@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventStore } from '../src/store.js'
+import type { RunResult } from '../src/trial/report.js'
 import { runTrial, TrialError, type TrialOpts } from '../src/trial/run.js'
 
 const FAKE = new URL('./fixtures/fake-agent.mjs', import.meta.url).pathname
@@ -135,16 +136,16 @@ test('report.md and results.jsonl give one graded line per run, and the sessions
   const t = setup({ FAKE_GAME: '1' })
   const results = await runTrial(t.opts({ agents: ['claude-code', 'codex'] }))
 
-  const lines = readFileSync(join(t.dir, 'out/results.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  const lines: RunResult[] = readFileSync(join(t.dir, 'out/results.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
   assert.deepEqual(lines, results)
-  const [claude, codex] = lines
+  const [claude, codex] = lines as [RunResult, RunResult]
   assert.deepEqual(
     [claude.agent, claude.model, claude.verify, claude.filesChanged, claude.testGaming],
     ['claude-code', 'claude-sonnet-5-5', 'passed', ['fix.txt'], ['assertion-weakened']]
   )
-  assert.ok(Math.abs(claude.costUsd - 0.0105) < 1e-9) // 1000 in + 500 out at $3 / $15 per million
+  assert.ok(Math.abs(claude.costUsd! - 0.0105) < 1e-9) // 1000 in + 500 out at $3 / $15 per million
   assert.ok(claude.wallMs >= 0)
-  assert.deepEqual([codex.agent, codex.testGaming, codex.costUsd > 0], ['codex', [], true])
+  assert.deepEqual([codex.agent, codex.testGaming, codex.costUsd! > 0], ['codex', [], true])
 
   const report = readFileSync(join(t.dir, 'out/report.md'), 'utf8')
   assert.match(report, /\| claude-code \| claude-sonnet-5-5 \| 1 \| 1\/1 \| \$0\.0105 \|/)
@@ -153,5 +154,5 @@ test('report.md and results.jsonl give one graded line per run, and the sessions
   const store = new EventStore(join(t.dir, 'events.db'))
   const sessions = new Set(store.all().map((e) => e.sessionId))
   store.close()
-  assert.ok(lines.every((l) => l.sessions.length === 1 && sessions.has(l.sessions[0])))
+  assert.ok(lines.every((l) => l.sessions.length === 1 && sessions.has(l.sessions[0]!)))
 })
