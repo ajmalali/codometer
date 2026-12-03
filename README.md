@@ -47,6 +47,14 @@ npx codometer uninstall-hooks [dir]
 
 The hook command is non-blocking by construction (2s timeout, failures swallowed) and only fires `SessionStart`/`SessionEnd` pings at `localhost:4666/api/hook`. Hooks load when a Claude session starts; already-open sessions won't pick them up.
 
+## Wasted-move patterns
+
+```
+npx codometer patterns [dir] [--by agent|model] [--json]
+```
+
+Every session gets an outcome (the result of its last test command: passing, failing, or no outcome when it ran none) and named patterns found in its event log: `thrash`, `repeat-failed-edit`, `flip-flop`, `reread` (5+ reads of a file with no edit between) and `abandoned` (last command failed, nothing edited after). The command prints each pattern's rate in passing vs failing sessions; the same patterns appear in the map's alerts and in the session report.
+
 ## Flags
 
 - `--port <n>` (default 4666)

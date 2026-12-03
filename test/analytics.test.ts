@@ -287,3 +287,36 @@ test('report: markdown carries blast radius, alerts, cost, and outcomes', () => 
   assert.match(md, /function `foo` added/)
   assert.match(md, /```diff/)
 })
+
+// ---- patterns -------------------------------------------------------------
+
+test('patterns: alerts name the patterns beside thrash, and the report lists them with their events', () => {
+  const hunk = (from: string, to: string) => ({ hunks: [{ oldStart: 1, newStart: 1, lines: [`-${from}`, `+${to}`] }] })
+  const events = [
+    ev('file.read', 0, { path: 'x.ts' }),
+    ev('file.edit', 1, { path: 'x.ts', payload: hunk('a', 'b') }),
+    ev('file.edit', 2, { path: 'x.ts', payload: hunk('b', 'a') }), // flip-flop
+    ev('file.edit', 3, { path: 'x.ts', payload: hunk('a', 'b') }),
+    ev('file.edit', 4, { path: 'x.ts', payload: hunk('b', 'a') }), // 4th edit: thrash
+    ev('command.run', 5, { payload: { command: 'npm test', toolUseId: 't1' } }),
+    ev('command.result', 6, { payload: { toolUseId: 't1', ok: false } }), // abandoned
+  ]
+  const a = run(events, 10)
+
+  assert.deepEqual(
+    [...new Set(a.alerts.map((x) => x.kind))].sort(),
+    ['abandoned', 'flip-flop', 'repeat-failed-edit', 'thrash']
+  )
+  const flip = a.alerts.find((x) => x.kind === 'flip-flop')!
+  assert.deepEqual([flip.sessionId, flip.path, flip.severity], ['s1', 'x.ts', 'warn'])
+  assert.equal(a.alerts.find((x) => x.kind === 'thrash')!.severity, 'critical') // thrash is unchanged
+
+  const sp = a.patterns[0]!
+  assert.equal(sp.outcome, 'fail')
+  assert.ok(sp.patterns.some((p) => p.kind === 'thrash')) // thrash counts as one more pattern
+
+  const md = renderReport({ session: a.sessions[0]!, analytics: a, events, repoRoot: ROOT, generatedAt: new Date(T0).toISOString() })
+  assert.match(md, /## Patterns \(\d+\)/)
+  assert.match(md, new RegExp(`\\*\\*flip-flop\\*\\* — .*\`${events[1]!.id}\`, \`${events[2]!.id}\``))
+  assert.match(md, /\*\*abandoned\*\*/)
+})

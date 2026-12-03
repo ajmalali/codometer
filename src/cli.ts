@@ -22,10 +22,12 @@ const { values, positionals } = parseArgs({
     port: { type: 'string', default: '4666' },
     'no-open': { type: 'boolean', default: false },
     db: { type: 'string' },
+    by: { type: 'string' },
+    json: { type: 'boolean', default: false },
   },
 })
 
-const COMMANDS = new Set(['install-hooks', 'uninstall-hooks'])
+const COMMANDS = new Set(['install-hooks', 'uninstall-hooks', 'patterns'])
 const command = positionals[0] && COMMANDS.has(positionals[0]) ? positionals[0] : null
 const dirArg = command ? positionals[1] : positionals[0]
 
@@ -52,6 +54,13 @@ async function runHooksCommand(cmd: string) {
 }
 
 async function main() {
+  if (command === 'patterns') {
+    const repo = detectRepo(dirArg ?? process.cwd())
+    const dbPath = values.db ?? join(homedir(), '.codometer', 'data', `${repo.repoId}.db`)
+    const { runPatterns } = await import('./patterns-cli.js')
+    process.exitCode = runPatterns({ dbPath, repoRoot: repo.root, by: values.by, json: values.json === true })
+    return
+  }
   if (command) return runHooksCommand(command)
   const repo = detectRepo(dirArg ?? process.cwd())
   const dbPath = values.db ?? join(homedir(), '.codometer', 'data', `${repo.repoId}.db`)

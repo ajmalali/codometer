@@ -3,13 +3,18 @@ import type { Alert } from '../../src/analytics/analytics.js'
 
 /**
  * Alerts HUD (§9): every row is a decision — interrupt the agent (thrash),
- * review a file first (edited-unread), find out what else touched the repo
+ * review a file first (edited-unread), stop a run that is going in circles
+ * (repeat-failed-edit, flip-flop, reread, abandoned), find out what else touched the repo
  * (unattributed), or brace for a big review (blast radius). Pure replay:
  * scrubbing shows exactly the alerts that existed at t.
  */
 
 const KIND_LABEL: Record<Alert['kind'], string> = {
   thrash: 'thrash',
+  'repeat-failed-edit': 'repeat failed edit',
+  'flip-flop': 'flip-flop',
+  reread: 'reread',
+  abandoned: 'abandoned',
   'edited-unread': 'edited unread',
   unattributed: 'unattributed',
   'blast-radius': 'blast radius',

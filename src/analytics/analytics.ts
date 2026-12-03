@@ -2,6 +2,10 @@ import type { AgentEvent } from '../types.js'
 import type { ImportEdge } from '../index/types.js'
 import { relPath, upperBound } from '../replay/scene.js'
 import { estimateCost } from './prices.js'
+import { classifyCommand, type CommandClass } from './classify.js'
+import { computePatterns, type PatternKind, type SessionPatterns } from './patterns.js'
+
+export { classifyCommand, type CommandClass }
 
 /**
  * Analytics fold (§9): every metric here is tied to a review decision, and
@@ -27,9 +31,11 @@ export interface AnalyticsOpts {
   sessionIdleMs?: number
   /** Unattributed FS changes this close together merge into one alert. Default 60s. */
   unattributedMergeMs?: number
+  /** Reads of one file with no edit between that count as a reread. Default 5. */
+  rereadCount?: number
 }
 
-export type AlertKind = 'thrash' | 'edited-unread' | 'unattributed' | 'blast-radius'
+export type AlertKind = PatternKind | 'edited-unread' | 'unattributed' | 'blast-radius'
 
 export interface Alert {
   /** Deterministic — stable across recomputes, usable as a React key. */
@@ -43,9 +49,9 @@ export interface Alert {
   message: string
   /** Occurrences folded into this alert (thrash edits, unattributed files). */
   count: number
+  /** The events behind a pattern alert (thrash, repeat-failed-edit, …), in log order. */
+  eventIds?: string[]
 }
-
-export type CommandClass = 'test' | 'typecheck' | 'lint' | 'build' | 'install' | 'git' | 'other'
 
 export interface CommandOutcome {
   ts: number
@@ -91,31 +97,12 @@ export interface Analytics {
   alerts: Alert[]
   /** test/typecheck/lint/build runs, for timeline outcome markers. */
   commands: CommandOutcome[]
+  /** Per session: outcome, agent, model and the named patterns found (thrash included). */
+  patterns: SessionPatterns[]
   totalCostUsd: number
 }
 
 const CHANGE_KINDS = new Set(['file.edit', 'file.write', 'file.delete', 'file.rename'])
-
-/** First match wins — test before build so `npm test` never reads as other. */
-const CLASS_PATTERNS: [CommandClass, RegExp][] = [
-  [
-    'test',
-    /\b(vitest|jest|pytest|playwright test|go test|cargo test|cargo nextest|npm test|npm run test[\w:.-]*|pnpm test|pnpm run test[\w:.-]*|yarn test|bun test|node --test|mocha|rspec|phpunit|ctest|mvn test|gradlew? test)\b/,
-  ],
-  ['typecheck', /\b(tsc\b[^|;&]*--noEmit|mypy|pyright|svelte-check|vue-tsc)\b/],
-  ['lint', /\b(eslint|ruff|flake8|pylint|cargo clippy|golangci-lint|prettier|biome|oxlint|shellcheck)\b/],
-  [
-    'build',
-    /\b(npm run build|pnpm( run)? build|yarn( run)? build|vite build|next build|tsc\b|cargo build|go build|make\b|gradlew? (build|assemble)|mvn (package|install|compile)|esbuild|webpack|rollup|turbo( run)? build)\b/,
-  ],
-  ['install', /\b(npm (i|install|ci)|pnpm (i|install)|yarn install|pip install|uv (pip|add|sync)|cargo add|go get|brew install)\b/],
-  ['git', /^\s*git\b/],
-]
-
-export function classifyCommand(command: string): CommandClass {
-  for (const [cls, re] of CLASS_PATTERNS) if (re.test(command)) return cls
-  return 'other'
-}
 
 /**
  * Review weight per file from the import graph: a file other files depend on
@@ -139,8 +126,8 @@ interface SessionFold {
   readPaths: Set<string>
   createdPaths: Set<string>
   changed: Set<string>
-  /** path → edit timestamps, for thrash windows. */
-  editTs: Map<string, number[]>
+  /** path → edits (timestamp and event id), for thrash windows. */
+  editTs: Map<string, { ts: number; id: string }[]>
   /** command.run events awaiting a result, FIFO within the session. */
   pendingCommands: { toolUseId: string | null; outcome: CommandOutcome }[]
 }
@@ -259,7 +246,7 @@ export function computeAnalytics(events: readonly AgentEvent[], t: number, opts:
         if (path) {
           fold.createdPaths.add(path)
           fold.changed.add(path)
-          trackThrash(fold, alerts, sid, path, ts, thrashCount, thrashWindow)
+          trackThrash(fold, alerts, sid, path, e.id, ts, thrashCount, thrashWindow)
         }
         break
 
@@ -287,7 +274,7 @@ export function computeAnalytics(events: readonly AgentEvent[], t: number, opts:
             })
           }
         }
-        trackThrash(fold, alerts, sid, path, ts, thrashCount, thrashWindow)
+        trackThrash(fold, alerts, sid, path, e.id, ts, thrashCount, thrashWindow)
         break
       }
 
@@ -372,12 +359,39 @@ export function computeAnalytics(events: readonly AgentEvent[], t: number, opts:
     }
   }
 
+  // Named patterns: the session-level ones come from the pure fold in
+  // patterns.ts; thrash is already tracked above and joins them as one more.
+  const patterns = computePatterns(events.slice(0, cut), { repoRoot: opts.repoRoot, rereadCount: opts.rereadCount })
+  for (const alert of [...alerts.values()]) {
+    if (alert.kind !== 'thrash') continue
+    patterns
+      .find((p) => p.sessionId === alert.sessionId)
+      ?.patterns.push({ kind: 'thrash', ts: alert.ts, path: alert.path, eventIds: alert.eventIds ?? [], message: alert.message })
+  }
+  for (const sp of patterns)
+    for (const hit of sp.patterns) {
+      if (hit.kind === 'thrash') continue
+      const id = `pt:${hit.kind}:${sp.sessionId}:${hit.eventIds[0]}`
+      alerts.set(id, {
+        id,
+        kind: hit.kind,
+        severity: 'warn',
+        ts: hit.ts,
+        sessionId: sp.sessionId,
+        path: hit.path,
+        message: hit.message,
+        count: hit.eventIds.length,
+        eventIds: hit.eventIds,
+      })
+    }
+
   commands.sort((a, b) => a.ts - b.ts)
   return {
     t,
     sessions: sessionList,
     alerts: [...alerts.values()].sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : 1)),
     commands,
+    patterns,
     totalCostUsd: totalCost,
   }
 }
@@ -387,20 +401,23 @@ function trackThrash(
   alerts: Map<string, Alert>,
   sid: string,
   path: string,
+  eventId: string,
   ts: number,
   thrashCount: number,
   windowMs: number
 ): void {
   let list = fold.editTs.get(path)
   if (!list) fold.editTs.set(path, (list = []))
-  list.push(ts)
+  list.push({ ts, id: eventId })
   let inWindow = 0
-  for (let i = list.length - 1; i >= 0 && ts - list[i]! <= windowMs; i--) inWindow++
+  for (let i = list.length - 1; i >= 0 && ts - list[i]!.ts <= windowMs; i--) inWindow++
   if (inWindow < thrashCount) return
+  const eventIds = list.slice(-inWindow).map((x) => x.id)
   const id = `th:${sid}:${path}`
   const existing = alerts.get(id)
   if (existing) {
     existing.count = Math.max(existing.count, inWindow)
+    existing.eventIds = eventIds
     existing.message = thrashMessage(path, existing.count, windowMs)
   } else {
     alerts.set(id, {
@@ -412,6 +429,7 @@ function trackThrash(
       path,
       message: thrashMessage(path, inWindow, windowMs),
       count: inWindow,
+      eventIds,
     })
   }
 }
