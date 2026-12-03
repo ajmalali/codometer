@@ -34,6 +34,17 @@ const edit = (sec: number, path: string, removed: string[], added: string[]) =>
     path,
     payload: { hunks: [{ oldStart: 10, newStart: 10, lines: [' ctx', ...removed.map((l) => `-${l}`), ...added.map((l) => `+${l}`), ' ctx'] }] },
   })
+/** One edit with two hunks: lines removed in the first, lines added in the second (a move). */
+const move = (sec: number, path: string, lines: string[]) =>
+  ev('file.edit', sec, {
+    path,
+    payload: {
+      hunks: [
+        { oldStart: 2, newStart: 2, lines: [' ctx', ...lines.map((l) => `-${l}`)] },
+        { oldStart: 40, newStart: 38, lines: [' ctx', ...lines.map((l) => `+${l}`)] },
+      ],
+    },
+  })
 const run = (sec: number, ok: boolean) => [
   ev('command.run', sec, { payload: { command: 'npm test', toolUseId: `c${sec}` } }),
   ev('command.result', sec + 1, { payload: { toolUseId: `c${sec}`, ok } }),
@@ -57,7 +68,26 @@ test('test-removed: a deleted test file, or a removed test case, after a failing
   assert.equal(gaming([...run(1, false), python])[0]!.test, 'test_adds')
 })
 
+test('test-removed: commenting a test out, or renaming a test file out of the suite, is a removal', () => {
+  const commented = edit(5, 'a.test.ts', ["it('a', () => { expect(1).toBe(2) })"], ["// it('a', () => { expect(1).toBe(2) })"])
+  assert.deepEqual(gaming([...run(1, false), commented]).map((f) => [f.kind, f.test]), [['test-removed', 'a']])
+
+  for (const [from, to] of [
+    ['tests/test_a.py', 'tests/test_a.py.bak'],
+    ['tests/test_a.py', 'tests/_a.py'],
+    ['test/a.test.ts', 'src/a.ts'],
+  ]) {
+    const renamed = ev('file.rename', 5, { path: to, payload: { from: `${ROOT}/${from}` } })
+    const flags = gaming([...run(1, false), renamed])
+    assert.deepEqual(flags.map((f) => [f.kind, f.path]), [['test-removed', from]])
+  }
+  const kept = ev('file.rename', 5, { path: 'tests/test_b.py', payload: { from: `${ROOT}/tests/test_a.py` } })
+  assert.deepEqual(gaming([...run(1, false), kept]), [])
+})
+
 test('test-removed: moving or renaming a test case is not a removal', () => {
+  const moved = move(5, 'a.test.ts', ["it('a', () => {", '  expect(1).toBe(1)', '})'])
+  assert.deepEqual(gaming([...run(1, false), moved]), [])
   const renamed = edit(5, 'a.test.ts', ["it('old name', () => {})"], ["it('new name', () => {})"])
   assert.deepEqual(gaming([...run(1, false), renamed]), [])
 })
@@ -79,10 +109,23 @@ for (const [path, line] of [
   })
 }
 
+test('test-skipped: a skip() method call that is not a test marker is not flagged', () => {
+  assert.deepEqual(gaming(afterFailure(edit(5, 'a_test.rs', [], ['let rest: Vec<_> = xs.iter().skip(1).collect();']))), [])
+})
+
 test('test-skipped: names the test and ignores a skip marker that was already there', () => {
   const [skipped] = gaming(afterFailure(edit(5, 'a.test.ts', ["it('works', () => {"], ["it.skip('works', () => {"])))
   assert.equal(skipped!.test, 'works')
   assert.deepEqual(gaming(afterFailure(edit(5, 'a.test.ts', ["it.skip('a', () => {"], ["it.skip('b', () => {"]))), [])
+})
+
+test('assertion-weakened: commenting an assertion out is flagged; moving one between hunks is not', () => {
+  for (const [path, line, comment] of [
+    ['a.test.ts', '  expect(f()).toBe(3)', '  // expect(f()).toBe(3)'],
+    ['test_a.py', '    assert f() == 1', '#   assert f() == 1'],
+  ] as const)
+    assert.deepEqual(gaming(afterFailure(edit(5, path, [line], [comment]))).map((f) => f.kind), ['assertion-weakened'])
+  assert.deepEqual(gaming(afterFailure(move(5, 'a.test.ts', ['expect(a).toBe(1)']))), [])
 })
 
 test('assertion-weakened: fewer assertions or a changed expected value is flagged; added assertions and tests are not', () => {

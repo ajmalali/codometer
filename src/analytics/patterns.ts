@@ -118,7 +118,10 @@ export function computePatterns(events: readonly AgentEvent[], opts: PatternOpts
       if (from) f.readRun.delete(from)
     }
 
-    if (f.testFailed && path && isTestPath(path)) f.gaming.push(...gamingFlags(e, path, ts))
+    if (f.testFailed && path) {
+      const from = relPath(e.payload.from, opts.repoRoot)
+      if (isTestPath(path) || (from && isTestPath(from))) f.gaming.push(...gamingFlags(e, path, ts, from))
+    }
 
     switch (e.kind) {
       case 'file.read': {
