@@ -1,6 +1,6 @@
 # codometer
 
-Flight recorder and live map for coding agents. Local-first, deterministic, zero egress — no cloud, no auth, and no LLM calls at runtime (the optional architecture view runs one user-triggered pass through your own `claude` CLI; see below).
+Flight recorder and live map for coding agents. Local-first, deterministic, zero egress — no cloud, no auth, and no LLM calls at runtime (the two opt-in exceptions, both user-triggered and run through your own CLIs: the architecture view's module-naming pass and `codometer trial`; see below).
 
 ```
 npx codometer [dir]
@@ -63,15 +63,43 @@ npx codometer audit <session-id> [dir]
 
 After a session's first failing test command, codometer flags edits to test files (by path: `*.test.*`, `*.spec.*`, `test_*.py`, `*_test.go`, anything under `test/`, `tests/`, `__tests__/`) that make a red suite green without fixing code: `test-removed` (file deleted or test case removed), `test-skipped` (`.skip`, `.only`, `xit`, `xdescribe`, `@pytest.mark.skip`, `@unittest.skip`, `t.Skip` added) and `assertion-weakened` (fewer assertions, or an assertion's expected value changed). Detection reads the removed and added lines of each recorded diff hunk, so edits recorded without a diff (whole-file writes) are not seen. Flags appear in the map's alerts, a "Test gaming" section of the session report and a `test-gaming` row in `codometer patterns`. `audit` prints each flag with file, line and hunk, and exits 1 when there is one (0 when none, 2 for an unknown session).
 
+## Trials: compare agents on one real issue
+
+```
+npx codometer trial --repo <url-or-path> --base <commit> --issue <file> --verify <script> \
+  [--agents claude-code,codex,opencode] [--runs <n>] [--model <agent>=<model> …] \
+  [--reference <commit>] [--jobs <n>] [--out <dir>]
+```
+
+`trial` is **the one command that starts agents**: it runs your own `claude -p`, `codex exec` and `opencode run` under your own logins (Claude Code runs with `--permission-mode bypassPermissions` so it can edit and run tests unattended, Codex with a `workspace-write` sandbox), and codometer itself still opens no network connection. Everything else here only reads what agents already did.
+
+It fetches the base commit (and nothing after it) into a fresh repo under the output folder and checks that `--verify` **fails** on it, so you know the script tells a fix from no fix; with `--reference <commit>` it also checks the script **passes** on a known fix. Each run then gets its own git worktree at the base, the issue file's text as its prompt, and the agent's headless CLI; afterwards the script runs in that worktree and exit code 0 is a pass. `--agents` takes a comma-separated list, `--runs` repeats each agent, `--model` sets one agent's model (repeatable; opencode wants `provider/model`), and `--jobs` runs several at once (default one at a time). The agent runs until its CLI exits; there is no timeout.
+
+Cost, tokens and model come from the session codometer ingests for each worktree (the same adapters and price table as everywhere else), and the sessions are added to the event log (`--db`, default `~/.codometer/data/<repoId>.db` of the trial's repo), so `npx codometer <output>/runs/<run>/worktree` shows them like any other session.
+
+The output folder (`--out`, default `codometer-trial-<timestamp>`; it must be empty or new) holds `report.md` (a table comparing agents and models, then every run), `results.jsonl` (one line per run: agent, model, verify result, cost, wall time, files changed, patterns, test-gaming flags, session ids), and per run `agent.log`, `verify.log` and the worktree.
+
+Worked example — two agents, two runs each, with the fix commit as a reference:
+
+```
+npx codometer trial --repo https://github.com/acme/widgets --base 4f1c2ab \
+  --issue issue-1234.md --verify ./verify.sh --reference 9d7e0c3 \
+  --agents claude-code,codex --runs 2 \
+  --model claude-code=claude-sonnet-5-5 --model codex=gpt-5.6-sol
+```
+
+where `verify.sh` is, say, `#!/bin/sh` / `npm ci --silent && npm test -- widget-resize`, and `issue-1234.md` is the issue text you copied. Issue text and base commit are yours to supply; `trial` fetches nothing from GitHub itself beyond cloning `--repo`.
+
 ## Flags
 
 - `--port <n>` (default 4666)
 - `--no-open` don't open the browser
 - `--db <path>` event log location (default `~/.codometer/data/<repoId>.db`)
+- `trial` flags: see above
 
 ## Privacy
 
-100% local. The tool reads agent transcripts/session stores on your machine and writes only to `~/.codometer`. Nothing leaves the machine — no telemetry, no network calls at runtime. Prompt *text* is never recorded, only lengths. Costs are estimates. The optional module-naming pass sends a repo digest (paths, symbol names, import counts, README head — never file bodies) through your own `claude` CLI, and only when you click generate.
+100% local. Apart from `codometer trial` starting the agent CLIs you ask it to, the tool reads agent transcripts/session stores on your machine and writes only to `~/.codometer`. Nothing leaves the machine — no telemetry, no network calls at runtime. Prompt *text* is never recorded, only lengths. Costs are estimates. The optional module-naming pass sends a repo digest (paths, symbol names, import counts, README head — never file bodies) through your own `claude` CLI, and only when you click generate.
 
 ## Known limits
 

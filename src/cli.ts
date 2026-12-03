@@ -24,10 +24,20 @@ const { values, positionals } = parseArgs({
     db: { type: 'string' },
     by: { type: 'string' },
     json: { type: 'boolean', default: false },
+    repo: { type: 'string' },
+    base: { type: 'string' },
+    issue: { type: 'string' },
+    verify: { type: 'string' },
+    agents: { type: 'string' },
+    runs: { type: 'string' },
+    model: { type: 'string', multiple: true },
+    reference: { type: 'string' },
+    out: { type: 'string' },
+    jobs: { type: 'string' },
   },
 })
 
-const COMMANDS = new Set(['install-hooks', 'uninstall-hooks', 'patterns', 'audit'])
+const COMMANDS = new Set(['install-hooks', 'uninstall-hooks', 'patterns', 'audit', 'trial'])
 const command = positionals[0] && COMMANDS.has(positionals[0]) ? positionals[0] : null
 const sessionArg = command === 'audit' ? positionals[1] : undefined
 const dirArg = command === 'audit' ? positionals[2] : command ? positionals[1] : positionals[0]
@@ -60,6 +70,11 @@ async function main() {
     const dbPath = values.db ?? join(homedir(), '.codometer', 'data', `${repo.repoId}.db`)
     const { runPatterns } = await import('./patterns-cli.js')
     process.exitCode = runPatterns({ dbPath, repoRoot: repo.root, by: values.by, json: values.json === true })
+    return
+  }
+  if (command === 'trial') {
+    const { runTrialCommand } = await import('./trial-cli.js')
+    process.exitCode = await runTrialCommand(values)
     return
   }
   if (command === 'audit') {
