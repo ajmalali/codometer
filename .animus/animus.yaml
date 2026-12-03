@@ -1,0 +1,21 @@
+# Animus's profile for codometer. Keys left out take their defaults.
+
+notes: |
+  - Read PLAN.md and CLAUDE.md first. codometer makes no LLM calls and opens no network
+    connections at runtime; the module-naming pass is the one exception unless a spec says otherwise.
+  - Analytics are pure functions of the event log; test them with hand-built event lists,
+    never real transcripts from ~/.claude, ~/.codex or opencode's database.
+
+installs:
+  - path: node_modules
+    key: [package-lock.json]
+    version: node --version
+    run: npm ci
+
+commands:
+  typecheck: npm run typecheck
+  test:
+    run: npm test
+    affected: node --test --import tsx $(echo $ANIMUS_CHANGED | tr ' ' '\n' | grep '^test/.*\.test\.ts$' || echo test/analytics.test.ts)
+
+base: main
