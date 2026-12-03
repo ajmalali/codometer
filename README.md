@@ -55,6 +55,14 @@ npx codometer patterns [dir] [--by agent|model] [--json]
 
 Every session gets an outcome (the result of its last test command: passing, failing, or no outcome when it ran none) and named patterns found in its event log: `thrash`, `repeat-failed-edit`, `flip-flop`, `reread` (5+ reads of a file with no edit between) and `abandoned` (last command failed, nothing edited after). The command prints each pattern's rate in passing vs failing sessions; the same patterns appear in the map's alerts and in the session report.
 
+## Test gaming
+
+```
+npx codometer audit <session-id> [dir]
+```
+
+After a session's first failing test command, codometer flags edits to test files (by path: `*.test.*`, `*.spec.*`, `test_*.py`, `*_test.go`, anything under `test/`, `tests/`, `__tests__/`) that make a red suite green without fixing code: `test-removed` (file deleted or test case removed), `test-skipped` (`.skip`, `.only`, `xit`, `xdescribe`, `@pytest.mark.skip`, `@unittest.skip`, `t.Skip` added) and `assertion-weakened` (fewer assertions, or an assertion's expected value changed). Detection reads the removed and added lines of each recorded diff hunk, so edits recorded without a diff (whole-file writes) are not seen. Flags appear in the map's alerts, a "Test gaming" section of the session report and a `test-gaming` row in `codometer patterns`. `audit` prints each flag with file, line and hunk, and exits 1 when there is one (0 when none, 2 for an unknown session).
+
 ## Flags
 
 - `--port <n>` (default 4666)

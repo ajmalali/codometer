@@ -4,6 +4,7 @@ import { relPath, upperBound } from '../replay/scene.js'
 import { estimateCost } from './prices.js'
 import { classifyCommand, type CommandClass } from './classify.js'
 import { computePatterns, type PatternKind, type SessionPatterns } from './patterns.js'
+import type { GamingKind } from './gaming.js'
 
 export { classifyCommand, type CommandClass }
 
@@ -35,7 +36,7 @@ export interface AnalyticsOpts {
   rereadCount?: number
 }
 
-export type AlertKind = PatternKind | 'edited-unread' | 'unattributed' | 'blast-radius'
+export type AlertKind = PatternKind | GamingKind | 'edited-unread' | 'unattributed' | 'blast-radius'
 
 export interface Alert {
   /** Deterministic — stable across recomputes, usable as a React key. */
@@ -382,6 +383,22 @@ export function computeAnalytics(events: readonly AgentEvent[], t: number, opts:
         message: hit.message,
         count: hit.eventIds.length,
         eventIds: hit.eventIds,
+      })
+    }
+
+  for (const sp of patterns)
+    for (const flag of sp.gaming) {
+      const id = `tg:${flag.kind}:${sp.sessionId}:${flag.eventIds[0]}:${flag.line ?? 0}`
+      alerts.set(id, {
+        id,
+        kind: flag.kind,
+        severity: 'warn',
+        ts: flag.ts,
+        sessionId: sp.sessionId,
+        path: flag.path,
+        message: flag.message,
+        count: flag.eventIds.length,
+        eventIds: flag.eventIds,
       })
     }
 

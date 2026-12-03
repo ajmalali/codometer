@@ -94,6 +94,15 @@ export function renderReport(input: ReportInput): string {
     push(`- ${time(p.ts)} **${p.kind}** — ${p.message} (events: ${p.eventIds.map((id) => `\`${id}\``).join(', ')})`)
   push()
 
+  push(`## Test gaming (${found?.gaming.length ?? 0})`)
+  push()
+  if (!found?.gaming.length) push(`None.`)
+  for (const g of found?.gaming ?? []) {
+    push(`- ${time(g.ts)} **${g.kind}** — ${g.message} (events: ${g.eventIds.map((id) => `\`${id}\``).join(', ')})`)
+    if (g.hunk) push(['', '  ```diff', ...g.hunk.split('\n').map((l) => `  ${l}`), '  ```'].join('\n'))
+  }
+  push()
+
   if (commands.length > 0) {
     push(`## Test & build commands`)
     push()
