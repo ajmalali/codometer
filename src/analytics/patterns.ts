@@ -1,6 +1,7 @@
 import type { AgentEvent } from '../types.js'
 import { relPath } from '../replay/scene.js'
 import { classifyCommand } from './classify.js'
+import { gamingFlags, isTestPath, type GamingFlag } from './gaming.js'
 
 /**
  * Wasted-move patterns: named, deterministic findings in one session's event
@@ -33,6 +34,8 @@ export interface SessionPatterns {
   model: string | null
   outcome: Outcome
   patterns: PatternHit[]
+  /** Test files weakened after a failing test run (see gaming.ts). */
+  gaming: GamingFlag[]
 }
 
 export interface PatternOpts {
@@ -79,6 +82,9 @@ interface Fold {
   /** path → reads since the last change to it. */
   readRun: Map<string, { ids: string[]; hit: PatternHit | null }>
   hits: PatternHit[]
+  /** A test command has failed in this session. */
+  testFailed: boolean
+  gaming: GamingFlag[]
 }
 
 export function computePatterns(events: readonly AgentEvent[], opts: PatternOpts): SessionPatterns[] {
@@ -98,6 +104,8 @@ export function computePatterns(events: readonly AgentEvent[], opts: PatternOpts
         groupsByPath: new Map(),
         readRun: new Map(),
         hits: [],
+        testFailed: false,
+        gaming: [],
       }
       folds.set(e.sessionId, f)
     }
@@ -108,6 +116,11 @@ export function computePatterns(events: readonly AgentEvent[], opts: PatternOpts
       if (path) f.readRun.delete(path)
       const from = relPath(e.payload.from, opts.repoRoot)
       if (from) f.readRun.delete(from)
+    }
+
+    if (f.testFailed && path) {
+      const from = relPath(e.payload.from, opts.repoRoot)
+      if (isTestPath(path) || (from && isTestPath(from))) f.gaming.push(...gamingFlags(e, path, ts, from))
     }
 
     switch (e.kind) {
@@ -174,6 +187,7 @@ export function computePatterns(events: readonly AgentEvent[], opts: PatternOpts
         cmd.resultId = e.id
         if (e.payload.interrupted === true || e.payload.ok === false) cmd.outcome = 'fail'
         else if (e.payload.ok === true) cmd.outcome = 'pass'
+        if (cmd.isTest && cmd.outcome === 'fail') f.testFailed = true
         break
       }
 
@@ -216,7 +230,7 @@ export function computePatterns(events: readonly AgentEvent[], opts: PatternOpts
       })
 
     f.hits.sort((a, b) => a.ts - b.ts || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0))
-    out.push({ sessionId, agent: f.agent, model: topModel(f.outputByModel), outcome, patterns: f.hits })
+    out.push({ sessionId, agent: f.agent, model: topModel(f.outputByModel), outcome, patterns: f.hits, gaming: f.gaming })
   }
   return out
 }
@@ -291,6 +305,8 @@ export interface PatternGroup {
   group: string | null
   sessions: Record<Outcome, number>
   rows: PatternRow[]
+  /** Sessions with at least one test-gaming flag, by outcome. */
+  testGaming: Record<Outcome, RateCell>
 }
 
 /** Per-pattern session rates by outcome, optionally split by agent or model. */
@@ -303,11 +319,13 @@ export function patternTable(list: readonly SessionPatterns[], by?: SplitBy): Pa
   return [...groups]
     .sort(([a], [b]) => (a ?? '').localeCompare(b ?? ''))
     .map(([group, members]) => {
-      const cell = (outcome: Outcome, kind: PatternKind): RateCell => {
+      const cell = (outcome: Outcome, has: (s: SessionPatterns) => boolean): RateCell => {
         const inGroup = members.filter((s) => s.outcome === outcome)
-        const withPattern = inGroup.filter((s) => s.patterns.some((p) => p.kind === kind)).length
+        const withPattern = inGroup.filter(has).length
         return { sessions: inGroup.length, withPattern, rate: inGroup.length ? withPattern / inGroup.length : null }
       }
+      const kindCell = (outcome: Outcome, kind: PatternKind) => cell(outcome, (s) => s.patterns.some((p) => p.kind === kind))
+      const gamed = (outcome: Outcome) => cell(outcome, (s) => s.gaming.length > 0)
       return {
         group,
         sessions: {
@@ -317,10 +335,11 @@ export function patternTable(list: readonly SessionPatterns[], by?: SplitBy): Pa
         },
         rows: PATTERN_KINDS.map((pattern) => ({
           pattern,
-          pass: cell('pass', pattern),
-          fail: cell('fail', pattern),
-          none: cell('none', pattern),
+          pass: kindCell('pass', pattern),
+          fail: kindCell('fail', pattern),
+          none: kindCell('none', pattern),
         })),
+        testGaming: { pass: gamed('pass'), fail: gamed('fail'), none: gamed('none') },
       }
     })
 }

@@ -30,7 +30,11 @@ function render(groups: PatternGroup[], by?: SplitBy): string {
   for (const g of groups) {
     const { pass, fail, none } = g.sessions
     out.push(`${by ? `${by}: ${g.group}` : 'all sessions'} — ${pass} passing, ${fail} failing, ${none} with no outcome (no test command)`)
-    const rows = [['pattern', 'passing', 'failing', 'no outcome'], ...g.rows.map((r) => [r.pattern, cell(r.pass), cell(r.fail), cell(r.none)])]
+    const rows = [
+      ['pattern', 'passing', 'failing', 'no outcome'],
+      ...g.rows.map((r) => [r.pattern, cell(r.pass), cell(r.fail), cell(r.none)]),
+      ['test-gaming', cell(g.testGaming.pass), cell(g.testGaming.fail), cell(g.testGaming.none)],
+    ]
     const width = rows[0]!.map((_, i) => Math.max(...rows.map((r) => r[i]!.length)))
     for (const r of rows) out.push('  ' + r.map((c, i) => c.padEnd(width[i]!)).join('  ').trimEnd())
     out.push('')

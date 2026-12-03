@@ -27,9 +27,10 @@ const { values, positionals } = parseArgs({
   },
 })
 
-const COMMANDS = new Set(['install-hooks', 'uninstall-hooks', 'patterns'])
+const COMMANDS = new Set(['install-hooks', 'uninstall-hooks', 'patterns', 'audit'])
 const command = positionals[0] && COMMANDS.has(positionals[0]) ? positionals[0] : null
-const dirArg = command ? positionals[1] : positionals[0]
+const sessionArg = command === 'audit' ? positionals[1] : undefined
+const dirArg = command === 'audit' ? positionals[2] : command ? positionals[1] : positionals[0]
 
 async function runHooksCommand(cmd: string) {
   const { installHooks, uninstallHooks, pingServer } = await import('./hooks/install.js')
@@ -59,6 +60,13 @@ async function main() {
     const dbPath = values.db ?? join(homedir(), '.codometer', 'data', `${repo.repoId}.db`)
     const { runPatterns } = await import('./patterns-cli.js')
     process.exitCode = runPatterns({ dbPath, repoRoot: repo.root, by: values.by, json: values.json === true })
+    return
+  }
+  if (command === 'audit') {
+    const repo = detectRepo(dirArg ?? process.cwd())
+    const dbPath = values.db ?? join(homedir(), '.codometer', 'data', `${repo.repoId}.db`)
+    const { runAudit } = await import('./audit-cli.js')
+    process.exitCode = runAudit({ dbPath, repoRoot: repo.root, sessionId: sessionArg })
     return
   }
   if (command) return runHooksCommand(command)
