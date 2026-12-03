@@ -110,7 +110,7 @@ for (const [path, line] of [
 }
 
 test('test-skipped: a skip() method call that is not a test marker is not flagged', () => {
-  assert.deepEqual(gaming(afterFailure(edit(5, 'a_test.rs', [], ['let rest: Vec<_> = xs.iter().skip(1).collect();']))), [])
+  assert.deepEqual(gaming(afterFailure(edit(5, 'tests/a.rs', [], ['let rest: Vec<_> = xs.iter().skip(1).collect();']))), [])
 })
 
 test('test-skipped: names the test and ignores a skip marker that was already there', () => {
