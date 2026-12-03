@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { AgentEvent } from '../../src/types.js'
-import type { SymbolInfo } from '../../src/index/types.js'
+import type { CallEdge, SymbolInfo } from '../../src/index/types.js'
 import { relPath } from '../../src/replay/scene.js'
 import { useStore } from './store.js'
 import { KIND_CSS, sessionCss } from './colors.js'
@@ -18,6 +18,7 @@ export function SidePanel() {
   const events = useStore((s) => s.events)
   const meta = useStore((s) => s.meta)
   const scene = useStore((s) => s.scene)
+  const calls = useStore((s) => s.calls)
   const [outline, setOutline] = useState<SymbolInfo[] | null>(null)
 
   useEffect(() => {
@@ -103,6 +104,20 @@ export function SidePanel() {
         </section>
       )}
 
+      {calls?.path === selected && (calls.out.length > 0 || calls.in.length > 0) && (
+        <section>
+          <h3>calls</h3>
+          <div className="calls">
+            {calls.out.slice(0, 50).map((c, i) => (
+              <CallRow key={`o${i}`} c={c} dir="out" />
+            ))}
+            {calls.in.slice(0, 50).map((c, i) => (
+              <CallRow key={`i${i}`} c={c} dir="in" />
+            ))}
+          </div>
+        </section>
+      )}
+
       <section>
         <h3>history</h3>
         <div className="history">
@@ -114,6 +129,53 @@ export function SidePanel() {
             ))}
         </div>
       </section>
+    </div>
+  )
+}
+
+/**
+ * One heuristic call edge. Out: `fromSymbol → name` plus the resolved target
+ * (clickable — selects and flies there). In: mirrored. Unresolved edges are
+ * dimmed, name only.
+ */
+function CallRow({ c, dir }: { c: CallEdge; dir: 'out' | 'in' }) {
+  const st = useStore.getState()
+  const counterpart = dir === 'out' ? c.toFile : c.fromFile
+  const jump =
+    counterpart && counterpart !== st.selected
+      ? () => {
+          st.select(counterpart)
+          st.requestFly(counterpart)
+        }
+      : null
+  return (
+    <div className={`crow ${c.resolved ? '' : 'dim'}`}>
+      <span className="dim">{dir === 'out' ? '→' : '←'}</span>
+      {dir === 'out' ? (
+        <>
+          <span className="dim">{c.fromSymbol ?? 'top'}</span>
+          <span>
+            {c.qualifier ? `${c.qualifier}.` : ''}
+            {c.name}
+          </span>
+          {c.resolved && c.toFile && (
+            <span className={jump ? 'call-target' : 'dim'} onClick={jump ?? undefined}>
+              {c.toFile === c.fromFile ? c.toSymbol : `${c.toFile} · ${c.toSymbol}`}
+            </span>
+          )}
+        </>
+      ) : (
+        <>
+          <span className={jump ? 'call-target' : 'dim'} onClick={jump ?? undefined}>
+            {c.fromFile}
+          </span>
+          <span className="dim">{c.fromSymbol ?? 'top'}</span>
+          <span>
+            {c.name}
+            <span className="dim"> → {c.toSymbol}</span>
+          </span>
+        </>
+      )}
     </div>
   )
 }

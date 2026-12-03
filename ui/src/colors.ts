@@ -14,6 +14,26 @@ export function categoryHex(cat: Category): number {
   return h
 }
 
+/**
+ * Module hues for the architecture boundaries — the same CVD- and
+ * contrast-validated set as the file categories, cycled by module order so a
+ * map's colors are stable across reloads. The catch-all is deliberately
+ * neutral: "Misc" is ground, not a tenth subsystem.
+ */
+export const MODULE_PALETTE = [
+  '#3987e5', '#199e70', '#9085e9', '#c98500', '#d55181',
+  '#d95926', '#008300', '#e66767', '#31a2b8', '#7d9a2e',
+]
+export const MISC_CSS = '#8b949e'
+
+export function moduleCss(index: number, synthesized = false): string {
+  return synthesized ? MISC_CSS : MODULE_PALETTE[index % MODULE_PALETTE.length]!
+}
+
+export function moduleHex(index: number, synthesized = false): number {
+  return parseInt(moduleCss(index, synthesized).slice(1), 16)
+}
+
 const hueCache = new Map<string, number>()
 
 function sessionHue(id: string): number {

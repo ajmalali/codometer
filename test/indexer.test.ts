@@ -57,6 +57,20 @@ test('indexer: build, outlines, imports, layout, incremental update', async (t) 
   assert.equal(resolved.to, 'src/util.ts')
   assert.equal(resolved.external, false)
 
+  // call graph: main's greet() resolves to util; console.log stays unresolved
+  assert.ok(snap.callSites >= 2)
+  const calls = indexer.calls('src/main.ts')!
+  const greetCall = calls.find((e) => e.name === 'greet')!
+  assert.deepEqual(
+    [greetCall.fromSymbol, greetCall.toFile, greetCall.toSymbol, greetCall.resolved],
+    ['main', 'src/util.ts', 'greet', true]
+  )
+  assert.equal(calls.find((e) => e.name === 'log')!.resolved, false)
+  assert.deepEqual(
+    indexer.callsInto('src/util.ts').map((e) => `${e.fromFile}:${e.name}`),
+    ['src/main.ts:greet']
+  )
+
   // layout covers all files and is cached deterministically
   const layout = indexer.layout()
   assert.ok(layout.some((n) => n.path === 'src/main.ts'))
@@ -76,6 +90,22 @@ test('indexer: build, outlines, imports, layout, incremental update', async (t) 
     `export function greet(name: string, loud: boolean): string { return 'HI ' + name }\nexport function shout() {}\n`
   )
   assert.equal(await indexer.update('src/util.ts'), null)
+
+  // call cache invalidates on updates: main can now reach the new shout()
+  writeFileSync(
+    join(root, 'src', 'main.ts'),
+    `import { greet, shout } from './util.js'\nexport function main() { shout(); return greet('x') }\n`
+  )
+  await indexer.update('src/main.ts')
+  const shoutCall = indexer.calls('src/main.ts')!.find((e) => e.name === 'shout')!
+  assert.deepEqual([shoutCall.toFile, shoutCall.toSymbol], ['src/util.ts', 'shout'])
+  assert.deepEqual(
+    indexer
+      .callsInto('src/util.ts')
+      .map((e) => e.name)
+      .sort(),
+    ['greet', 'shout']
+  )
 
   // new file appears in tree, layout regenerates
   writeFileSync(join(root, 'src', 'extra.ts'), 'export const x = 1\n')

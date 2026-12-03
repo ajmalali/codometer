@@ -2,79 +2,91 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import type { LayoutNode } from '../../src/layout/treemap.js'
+import type { ArchFileNode, ArchLayout, ArchModuleNode } from '../../src/layout/arch-layout.js'
+import { SHAPE_ORDER, SHAPE_SPEC, type Shape } from '../../src/layout/shapes.js'
+import { fitView, type FitOpts } from '../../src/layout/fit.js'
 import type { SessionScene } from '../../src/replay/scene.js'
 import { useStore } from './store.js'
-import { categoryHex, sessionHex } from './colors.js'
+import { categoryHex, moduleHex, sessionHex } from './colors.js'
+import { FLOOR_Y, RIM_Y, baseHeight, churnHeight, topY } from './world.js'
+import { LabelLayer } from './Labels.js'
+import { DepsLayer } from './DepsLayer.js'
 
 /**
- * The 2.5D map (§8, squares revision): deterministic squarified-treemap base
- * layout, files as extruded blocks (height = size + churn, base color =
- * folder category), directories as flat rectangle outlines. Heat from the
- * replay scene tints and grows files; per-session cursors and trails carry
- * the live activity. All text/detail stays in flat DOM panels.
+ * The architecture map (§8, architecture revision 2026-08-24). Modules are
+ * dashed boundaries standing on the ground plane; each file inside one is a
+ * block whose silhouette comes from its category — a drum for storage, a
+ * plain box for source, a diamond for tests — extruded by size and grown by
+ * churn. Layout is the pure `computeArchLayout`; this file is geometry,
+ * picking, and the replay overlay. Text stays flat: names come from the
+ * projected DOM overlay (Labels.tsx), detail from the side panel.
  */
 
-const HALF = 500 // layout is 1000×1000; world is centered on the origin
-
-function worldX(n: LayoutNode): number {
-  return n.x + n.w / 2 - HALF
-}
-function worldZ(n: LayoutNode): number {
-  return n.y + n.h / 2 - HALF
-}
-/** Size proxy for height math — the radius of a circle with the rect's area. */
-function nodeR(n: LayoutNode): number {
-  return Math.sqrt(n.w * n.h) / 2
-}
-
-function baseHeight(r: number): number {
-  return 1.5 + r * 0.55
-}
-function churnHeight(r: number, touches: number): number {
-  return baseHeight(r) + Math.min(3 * Math.log2(1 + touches), 4 + r)
-}
-
 export function MapCanvas() {
-  const layout = useStore((s) => s.layout)
-  const files = useMemo(() => layout.filter((n) => !n.isDir), [layout])
-  const dirs = useMemo(() => layout.filter((n) => n.isDir), [layout])
-  const byPath = useMemo(() => new Map(files.map((f) => [f.path, f])), [files])
+  const archLayout = useStore((s) => s.archLayout)
+  const overlayRef = useRef<HTMLDivElement>(null)
+  // Fog has to scale with the diagram: a fixed range that flatters a small
+  // repo swallows a large one whole at its own resting camera distance.
+  const span = archLayout ? Math.hypot(archLayout.width, archLayout.depth) : 2000
 
   return (
-    <Canvas
-      dpr={[1, 2]}
-      camera={{ position: [0, 640, 430], fov: 48, near: 1, far: 6000 }}
-      onPointerMissed={() => useStore.getState().select(null)}
-    >
-      <color attach="background" args={['#0b0e14']} />
-      <fog attach="fog" args={['#0b0e14', 1200, 3200]} />
-      <ambientLight intensity={0.85} />
-      <directionalLight position={[350, 700, 250]} intensity={1.1} />
-      <Controls />
-      <Ground />
-      <DirOutlines dirs={dirs} />
-      <FileMeshes files={files} />
-      <SessionLayer byPath={byPath} />
-    </Canvas>
+    <>
+      <Canvas
+        dpr={[1, 2]}
+        camera={{ position: [0, 700, 620], fov: 46, near: 1, far: 12000 }}
+        onPointerMissed={() => {
+          useStore.getState().select(null)
+          useStore.getState().selectModule(null)
+        }}
+      >
+        <color attach="background" args={['#0b0e14']} />
+        <fog attach="fog" args={['#0b0e14', span * 1.6, span * 4.5]} />
+        <ambientLight intensity={0.9} />
+        <directionalLight position={[380, 820, 300]} intensity={1.05} />
+        <directionalLight position={[-420, 380, -260]} intensity={0.35} />
+        <Controls />
+        {archLayout && (
+          <>
+            <Ground layout={archLayout} />
+            <ModuleFloors modules={archLayout.modules} />
+            <ModuleBounds modules={archLayout.modules} />
+            <FileShapes files={archLayout.files} />
+            <DepsLayer />
+            <SessionLayer files={archLayout.files} />
+          </>
+        )}
+        <LabelLayer overlay={overlayRef} />
+      </Canvas>
+      <div className="map-labels" ref={overlayRef} />
+    </>
   )
 }
 
+/** Resting camera pitch, radians above the ground plane. */
+const PITCH = 0.86
+/** Framing budget: the HUD bands the diagram must stay clear of. */
+const FIT: Omit<FitOpts, 'fov'> = {
+  pitch: PITCH,
+  headroom: 60,
+  insets: { top: 62, right: 28, bottom: 156, left: 250 },
+}
+
 function Controls() {
-  const { camera, gl } = useThree()
+  const { camera, gl, size } = useThree()
   const ref = useRef<OrbitControls | null>(null)
   const goal = useRef<{ target: THREE.Vector3; pos: THREE.Vector3 } | null>(null)
   const flyTo = useStore((s) => s.flyTo)
+  const archLayout = useStore((s) => s.archLayout)
+  const framed = useRef('')
 
   useEffect(() => {
     const c = new OrbitControls(camera, gl.domElement)
     c.target.set(0, 0, 0)
     c.enableDamping = true
     c.dampingFactor = 0.12
-    c.maxPolarAngle = 1.35
-    c.minDistance = 60
-    c.maxDistance = 2200
-    // Any manual orbit/pan cancels an in-flight fly-to.
+    c.maxPolarAngle = 1.4
+    c.minDistance = 40
+    c.maxDistance = 12000
     c.addEventListener('start', () => {
       goal.current = null
     })
@@ -82,18 +94,37 @@ function Controls() {
     return () => c.dispose()
   }, [camera, gl])
 
-  // Fly-to: frame the node, keeping the current orbit direction.
+  /**
+   * Frame the whole diagram — once per shape of it. Regenerating the module
+   * map redraws the world, so that re-frames; panning and orbiting do not.
+   * The fit itself is pure and tested (src/layout/fit.ts).
+   */
+  useEffect(() => {
+    const c = ref.current
+    if (!archLayout || !c || size.height === 0) return
+    const shape = `${archLayout.source}:${archLayout.modules.length}:${Math.round(archLayout.width)}`
+    if (framed.current === shape) return
+    framed.current = shape
+    const cam = camera as THREE.PerspectiveCamera
+    const view = fitView(
+      { width: archLayout.width, depth: archLayout.depth },
+      { width: size.width, height: size.height },
+      { ...FIT, fov: cam.fov }
+    )
+    c.target.set(view.tx, 0, view.tz)
+    cam.position.set(view.tx, view.dist * Math.sin(PITCH), view.tz + view.dist * Math.cos(PITCH))
+  }, [archLayout, camera, size])
+
+  // Fly-to: frame the block, keeping the current orbit direction.
   useEffect(() => {
     const c = ref.current
     if (!flyTo || !c) return
-    const n = useStore.getState().layout.find((x) => x.path === flyTo.path)
+    const n = useStore.getState().archLayout?.files.find((x) => x.path === flyTo.path)
     if (!n) return
-    const target = new THREE.Vector3(worldX(n), 0, worldZ(n))
-    const extent = Math.max(n.w, n.h, 24)
-    const dist = Math.min(Math.max(extent * 1.5, 90), 1800)
+    const target = new THREE.Vector3(n.x, 0, n.z)
     const offset = camera.position.clone().sub(c.target)
     if (offset.lengthSq() < 1) offset.set(0, 1, 0.7)
-    offset.setLength(dist)
+    offset.setLength(150)
     goal.current = { target, pos: target.clone().add(offset) }
   }, [flyTo, camera])
 
@@ -113,97 +144,238 @@ function Controls() {
   return null
 }
 
-function Ground() {
+function Ground({ layout }: { layout: ArchLayout }) {
+  const size = Math.max(layout.width, layout.depth) * 2.2
   return (
-    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.3, 0]}>
-      <planeGeometry args={[HALF * 2.6, HALF * 2.6]} />
-      <meshBasicMaterial color="#101520" />
+    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.4, 0]}>
+      <planeGeometry args={[size, size]} />
+      <meshBasicMaterial color="#0d1219" />
     </mesh>
   )
 }
 
-const OUTLINE_BASE = new THREE.Color(0x39445c)
-
-/** All directory rectangles as one LineSegments draw call, category-tinted. */
-function DirOutlines({ dirs }: { dirs: LayoutNode[] }) {
-  const geometry = useMemo(() => {
-    const pos = new Float32Array(dirs.length * 8 * 3)
-    const col = new Float32Array(dirs.length * 8 * 3)
-    const c = new THREE.Color()
-    let o = 0
-    for (const d of dirs) {
-      const y = 0.25 + d.depth * 0.12
-      const x0 = d.x - HALF
-      const x1 = d.x + d.w - HALF
-      const z0 = d.y - HALF
-      const z1 = d.y + d.h - HALF
-      const corners: [number, number][] = [
-        [x0, z0],
-        [x1, z0],
-        [x1, z1],
-        [x0, z1],
-      ]
-      c.setHex(categoryHex(d.category)).lerp(OUTLINE_BASE, d.hidden || d.ignored ? 0.75 : 0.45)
-      for (let i = 0; i < 4; i++) {
-        const [ax, az] = corners[i]!
-        const [bx, bz] = corners[(i + 1) % 4]!
-        pos[o] = ax
-        pos[o + 1] = y
-        pos[o + 2] = az
-        pos[o + 3] = bx
-        pos[o + 4] = y
-        pos[o + 5] = bz
-        for (let k = 0; k < 6; k += 3) {
-          col[o + k] = c.r
-          col[o + k + 1] = c.g
-          col[o + k + 2] = c.b
-        }
-        o += 6
-      }
-    }
-    const g = new THREE.BufferGeometry()
-    g.setAttribute('position', new THREE.BufferAttribute(pos, 3))
-    g.setAttribute('color', new THREE.BufferAttribute(col, 3))
-    return g
-  }, [dirs])
-  useEffect(() => () => geometry.dispose(), [geometry])
-  const obj = useMemo(
-    () =>
-      new THREE.LineSegments(
-        geometry,
-        new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.6 })
-      ),
-    [geometry]
-  )
-  return <primitive object={obj} />
-}
-
-const BASE_COLOR = new THREE.Color(0x2b3345)
+const FLOOR_BASE = new THREE.Color(0x0f1622)
 const tmpMatrix = new THREE.Matrix4()
 const tmpColor = new THREE.Color()
 const tmpHot = new THREE.Color()
-const Y_AXIS_QUAT = new THREE.Quaternion()
+const tmpQuat = new THREE.Quaternion()
+const tmpPos = new THREE.Vector3()
+const tmpScale = new THREE.Vector3()
+const Y_AXIS = new THREE.Vector3(0, 1, 0)
+
+/** The tinted plate each module's files stand on — one instanced draw. */
+function ModuleFloors({ modules }: { modules: ArchModuleNode[] }) {
+  const meshRef = useRef<THREE.InstancedMesh>(null)
+  const selectedModule = useStore((s) => s.selectedModule)
+
+  useLayoutEffect(() => {
+    const mesh = meshRef.current
+    if (!mesh) return
+    modules.forEach((m, i) => {
+      tmpMatrix.compose(
+        tmpPos.set(m.x + m.w / 2, FLOOR_Y / 2, m.z + m.d / 2),
+        tmpQuat.identity(),
+        tmpScale.set(m.w, FLOOR_Y, m.d)
+      )
+      mesh.setMatrixAt(i, tmpMatrix)
+    })
+    mesh.instanceMatrix.needsUpdate = true
+    mesh.computeBoundingSphere()
+  }, [modules])
+
+  useEffect(() => {
+    const mesh = meshRef.current
+    if (!mesh) return
+    modules.forEach((m, i) => {
+      tmpColor
+        .setHex(moduleHex(m.colorIndex, m.synthesized))
+        .lerp(FLOOR_BASE, selectedModule === m.id ? 0.82 : 0.94)
+      mesh.setColorAt(i, tmpColor)
+    })
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+  }, [modules, selectedModule])
+
+  return (
+    <instancedMesh
+      key={modules.length}
+      ref={meshRef}
+      args={[undefined, undefined, Math.max(1, modules.length)]}
+      onClick={(e: ThreeEvent<MouseEvent>) => {
+        if (e.instanceId === undefined) return
+        e.stopPropagation()
+        const m = modules[e.instanceId]
+        if (m) useStore.getState().selectModule(m.id === selectedModule ? null : m.id)
+      }}
+    >
+      <boxGeometry args={[1, 1, 1]} />
+      <meshLambertMaterial />
+    </instancedMesh>
+  )
+}
+
+const DASH = 10
+const GAP = 7
+const RAIL_W = 2.2
+const RAIL_H = 1.6
+
+/** One dashed side, emitted as thin rails into an instanced-box buffer. */
+function dashSide(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  out: { x: number; z: number; len: number; angle: number }[]
+): void {
+  const len = Math.hypot(bx - ax, bz - az)
+  if (len < 1) return
+  const angle = Math.atan2(bx - ax, bz - az)
+  // Distribute the remainder so every side starts and ends on a dash.
+  const n = Math.max(1, Math.round((len + GAP) / (DASH + GAP)))
+  const dash = (len - GAP * (n - 1)) / n
+  for (let k = 0; k < n; k++) {
+    const t = (k * (dash + GAP) + dash / 2) / len
+    out.push({ x: ax + (bx - ax) * t, z: az + (bz - az) * t, len: dash, angle })
+  }
+}
+
+/**
+ * All module boundaries as one instanced draw of dash rails. Real boxes
+ * rather than lines: WebGL caps line width at one pixel, and a boundary that
+ * thins to a hairline at map zoom stops reading as a boundary at all.
+ */
+function ModuleBounds({ modules }: { modules: ArchModuleNode[] }) {
+  const selectedModule = useStore((s) => s.selectedModule)
+  const dashes = useMemo(() => {
+    const out: { x: number; z: number; len: number; angle: number; module: string; colorIndex: number; synthesized: boolean }[] = []
+    for (const m of modules) {
+      const side: { x: number; z: number; len: number; angle: number }[] = []
+      const x0 = m.x
+      const x1 = m.x + m.w
+      const z0 = m.z
+      const z1 = m.z + m.d
+      dashSide(x0, z0, x1, z0, side)
+      dashSide(x1, z0, x1, z1, side)
+      dashSide(x1, z1, x0, z1, side)
+      dashSide(x0, z1, x0, z0, side)
+      for (const d of side)
+        out.push({ ...d, module: m.id, colorIndex: m.colorIndex, synthesized: m.synthesized })
+    }
+    return out
+  }, [modules])
+
+  const meshRef = useRef<THREE.InstancedMesh>(null)
+
+  useLayoutEffect(() => {
+    const mesh = meshRef.current
+    if (!mesh) return
+    dashes.forEach((d, i) => {
+      tmpMatrix.compose(
+        tmpPos.set(d.x, RIM_Y, d.z),
+        tmpQuat.setFromAxisAngle(Y_AXIS, d.angle),
+        tmpScale.set(RAIL_W, RAIL_H, d.len)
+      )
+      mesh.setMatrixAt(i, tmpMatrix)
+    })
+    mesh.instanceMatrix.needsUpdate = true
+    mesh.computeBoundingSphere()
+  }, [dashes])
+
+  useEffect(() => {
+    const mesh = meshRef.current
+    if (!mesh) return
+    dashes.forEach((d, i) => {
+      const dim = selectedModule !== null && selectedModule !== d.module
+      tmpColor.setHex(moduleHex(d.colorIndex, d.synthesized)).multiplyScalar(dim ? 0.35 : 1)
+      mesh.setColorAt(i, tmpColor)
+    })
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+  }, [dashes, selectedModule])
+
+  return (
+    <instancedMesh
+      key={dashes.length}
+      ref={meshRef}
+      args={[undefined, undefined, Math.max(1, dashes.length)]}
+      raycast={() => null}
+    >
+      <boxGeometry args={[1, 1, 1]} />
+      <meshBasicMaterial />
+    </instancedMesh>
+  )
+}
+
+/**
+ * Unit geometry per shape, normalized to x,z ∈ [-0.5, 0.5] and y ∈ [0, 1] so
+ * one instance matrix (footprint, height, footprint) works for every shape.
+ */
+function unitGeometry(shape: Shape): THREE.BufferGeometry {
+  const { sides, taper } = SHAPE_SPEC[shape]
+  const geo =
+    sides === 0
+      ? new THREE.BoxGeometry(1, 1, 1)
+      : sides === -1
+        ? new THREE.SphereGeometry(0.5, 18, 8, 0, Math.PI * 2, 0, Math.PI / 2)
+        : new THREE.CylinderGeometry(0.5 * taper, 0.5, 1, sides)
+  geo.computeBoundingBox()
+  const bb = geo.boundingBox!
+  const h = Math.max(bb.max.y - bb.min.y, 1e-6)
+  geo.translate(0, -bb.min.y, 0)
+  geo.scale(1, 1 / h, 1)
+  return geo
+}
+
+const BASE_COLOR = new THREE.Color(0x2b3345)
 
 /** Category-tinted base color, muted so replay heat still dominates. */
-function baseColorInto(out: THREE.Color, f: LayoutNode): void {
-  out.setHex(categoryHex(f.category)).lerp(BASE_COLOR, f.category === 'other' ? 0.8 : 0.45)
-  if (f.hidden || f.ignored) out.lerp(BASE_COLOR, 0.6)
-  // Slight per-file lightness variance so the base map has texture.
+function baseColorInto(out: THREE.Color, f: ArchFileNode): void {
+  out.setHex(categoryHex(f.category)).lerp(BASE_COLOR, f.category === 'other' ? 0.78 : 0.4)
+  if (!f.key) out.lerp(BASE_COLOR, 0.22)
+  // Slight per-file lightness variance so a grid of blocks has texture.
   let hash = 0
   for (let c = 0; c < f.path.length; c++) hash = (hash * 31 + f.path.charCodeAt(c)) >>> 0
   out.offsetHSL(0, 0, ((hash % 100) / 100 - 0.5) * 0.05)
 }
 
-function blockScale(n: LayoutNode, dim: number): number {
-  return Math.max(dim - 1.2, Math.min(dim, 0.6))
+function FileShapes({ files }: { files: ArchFileNode[] }) {
+  const groups = useMemo(() => {
+    const by = new Map<Shape, ArchFileNode[]>()
+    for (const f of files) {
+      const list = by.get(f.shape)
+      if (list) list.push(f)
+      else by.set(f.shape, [f])
+    }
+    return SHAPE_ORDER.filter((s) => by.has(s)).map((s) => ({ shape: s, files: by.get(s)! }))
+  }, [files])
+
+  return (
+    <>
+      {groups.map((g) => (
+        <ShapeGroup key={g.shape} shape={g.shape} files={g.files} />
+      ))}
+    </>
+  )
 }
 
-function FileMeshes({ files }: { files: LayoutNode[] }) {
+function ShapeGroup({ shape, files }: { shape: Shape; files: ArchFileNode[] }) {
   const meshRef = useRef<THREE.InstancedMesh>(null)
   const heights = useRef<Float32Array>(new Float32Array(0))
   const wasHot = useRef<Set<number>>(new Set())
   const scene = useStore((s) => s.scene)
   const selected = useStore((s) => s.selected)
+  const selectedModule = useStore((s) => s.selectedModule)
+
+  const geometry = useMemo(() => unitGeometry(shape), [shape])
+  useEffect(() => () => geometry.dispose(), [geometry])
+  const rotation = SHAPE_SPEC[shape].rotation
+
+  const write = (mesh: THREE.InstancedMesh, i: number, f: ArchFileNode, h: number): void => {
+    tmpMatrix.compose(
+      tmpPos.set(f.x, FLOOR_Y, f.z),
+      tmpQuat.setFromAxisAngle(Y_AXIS, rotation),
+      tmpScale.set(f.w, h, f.d)
+    )
+    mesh.setMatrixAt(i, tmpMatrix)
+  }
 
   // Static base: matrices + colors, once per layout.
   useLayoutEffect(() => {
@@ -212,93 +384,83 @@ function FileMeshes({ files }: { files: LayoutNode[] }) {
     heights.current = new Float32Array(files.length)
     wasHot.current = new Set()
     files.forEach((f, i) => {
-      const h = baseHeight(nodeR(f))
+      const h = baseHeight(f)
       heights.current[i] = h
-      tmpMatrix.compose(
-        new THREE.Vector3(worldX(f), h / 2, worldZ(f)),
-        Y_AXIS_QUAT,
-        new THREE.Vector3(blockScale(f, f.w), h, blockScale(f, f.h))
-      )
-      mesh.setMatrixAt(i, tmpMatrix)
+      write(mesh, i, f, h)
       baseColorInto(tmpColor, f)
       mesh.setColorAt(i, tmpColor)
     })
     mesh.instanceMatrix.needsUpdate = true
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
     mesh.computeBoundingSphere()
-  }, [files])
+  }, [files, geometry])
 
   // Replay-driven overlay: heat tint + churn height, applied on scene ticks.
   useEffect(() => {
     const mesh = meshRef.current
-    if (!mesh || !scene || heights.current.length !== files.length) return
+    if (!mesh || heights.current.length !== files.length) return
     const nowHot = new Set<number>()
     let matrixDirty = false
     files.forEach((f, i) => {
-      const r = nodeR(f)
-      const heat = scene.heat.get(f.path) ?? 0
-      const touches = scene.touched.get(f.path) ?? 0
+      const heat = scene?.heat.get(f.path) ?? 0
+      const touches = scene?.touched.get(f.path) ?? 0
       const isSelected = selected === f.path
+      const dim = selectedModule !== null && f.moduleId !== selectedModule
 
-      const target = touches > 0 ? churnHeight(r, touches) : baseHeight(r)
+      const target = churnHeight(f, touches)
       if (Math.abs(target - heights.current[i]!) > 0.05) {
         heights.current[i] = target
-        tmpMatrix.compose(
-          new THREE.Vector3(worldX(f), target / 2, worldZ(f)),
-          Y_AXIS_QUAT,
-          new THREE.Vector3(blockScale(f, f.w), target, blockScale(f, f.h))
-        )
-        mesh.setMatrixAt(i, tmpMatrix)
+        write(mesh, i, f, target)
         matrixDirty = true
       }
 
-      if (heat > 0.005 || isSelected) nowHot.add(i)
-      else if (!wasHot.current.has(i)) return // stayed cold — no color write
+      if (heat > 0.005 || isSelected || dim) nowHot.add(i)
+      else if (!wasHot.current.has(i)) return // stayed cold and undimmed
 
       baseColorInto(tmpColor, f)
       if (heat > 0.005) {
-        tmpHot.setHex(sessionHex(scene.hotSession.get(f.path) ?? null))
+        tmpHot.setHex(sessionHex(scene?.hotSession.get(f.path) ?? null))
         tmpColor.lerp(tmpHot, 0.25 + 0.75 * Math.min(1, Math.pow(heat, 0.6)))
       }
-      if (isSelected) tmpColor.offsetHSL(0, 0, 0.22)
+      if (dim) tmpColor.lerp(BASE_COLOR, 0.55)
+      if (isSelected) tmpColor.offsetHSL(0, 0, 0.24)
       mesh.setColorAt(i, tmpColor)
     })
     wasHot.current = nowHot
     if (matrixDirty) mesh.instanceMatrix.needsUpdate = true
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
-  }, [scene, files, selected])
-
-  const onMove = (e: ThreeEvent<PointerEvent>) => {
-    if (e.instanceId === undefined) return
-    e.stopPropagation()
-    const f = files[e.instanceId]
-    if (f)
-      useStore.getState().setHover({ path: f.path, x: e.nativeEvent.clientX, y: e.nativeEvent.clientY })
-  }
-  const onClick = (e: ThreeEvent<MouseEvent>) => {
-    if (e.instanceId === undefined) return
-    e.stopPropagation()
-    const f = files[e.instanceId]
-    if (f) useStore.getState().select(f.path)
-  }
+  }, [scene, files, selected, selectedModule])
 
   return (
     <instancedMesh
-      key={files.length}
+      key={`${shape}:${files.length}`}
       ref={meshRef}
-      args={[undefined, undefined, files.length]}
-      onPointerMove={onMove}
+      args={[geometry, undefined, files.length]}
+      onPointerMove={(e: ThreeEvent<PointerEvent>) => {
+        if (e.instanceId === undefined) return
+        e.stopPropagation()
+        const f = files[e.instanceId]
+        if (f)
+          useStore
+            .getState()
+            .setHover({ path: f.path, x: e.nativeEvent.clientX, y: e.nativeEvent.clientY })
+      }}
       onPointerOut={() => useStore.getState().setHover(null)}
-      onClick={onClick}
+      onClick={(e: ThreeEvent<MouseEvent>) => {
+        if (e.instanceId === undefined) return
+        e.stopPropagation()
+        const f = files[e.instanceId]
+        if (f) useStore.getState().select(f.path)
+      }}
     >
-      <boxGeometry args={[1, 1, 1]} />
       <meshLambertMaterial />
     </instancedMesh>
   )
 }
 
-function SessionLayer({ byPath }: { byPath: Map<string, LayoutNode> }) {
+function SessionLayer({ files }: { files: ArchFileNode[] }) {
   const scene = useStore((s) => s.scene)
+  const byPath = useMemo(() => new Map(files.map((f) => [f.path, f])), [files])
   if (!scene) return null
   return (
     <>
@@ -311,17 +473,13 @@ function SessionLayer({ byPath }: { byPath: Map<string, LayoutNode> }) {
   )
 }
 
-function topOf(n: LayoutNode, touches: number): THREE.Vector3 {
-  return new THREE.Vector3(worldX(n), churnHeight(nodeR(n), touches) + 2, worldZ(n))
-}
-
 function SessionMarker({
   session,
   byPath,
   t,
 }: {
   session: SessionScene
-  byPath: Map<string, LayoutNode>
+  byPath: Map<string, ArchFileNode>
   t: number
 }) {
   const scene = useStore((s) => s.scene)
@@ -330,7 +488,7 @@ function SessionMarker({
   const target = useMemo(() => {
     const n = session.cursorPath ? byPath.get(session.cursorPath) : undefined
     if (!n) return null
-    return topOf(n, scene?.touched.get(n.path) ?? 0).add(new THREE.Vector3(0, 4, 0))
+    return new THREE.Vector3(n.x, topY(n, scene?.touched.get(n.path) ?? 0) + 6, n.z)
   }, [session.cursorPath, byPath, scene])
 
   // Presentation-only smoothing: glide the beacon between files, bob gently.
@@ -347,7 +505,7 @@ function SessionMarker({
     const pts: THREE.Vector3[] = []
     for (const p of session.trail) {
       const n = byPath.get(p.path)
-      if (n) pts.push(topOf(n, 0))
+      if (n) pts.push(new THREE.Vector3(n.x, topY(n, 0) + 2, n.z))
     }
     if (pts.length < 2) return null
     const geo = new THREE.BufferGeometry().setFromPoints(pts)

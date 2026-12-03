@@ -14,6 +14,8 @@ export interface LayoutNode {
   y: number
   w: number
   h: number
+  /** File size in bytes; absent for directories. */
+  size?: number
   /** Carried through from the scanner ('all' scope only). */
   hidden?: boolean
   ignored?: boolean
@@ -71,6 +73,7 @@ export function computeLayout(files: FileEntry[], size: number = LAYOUT_SIZE): L
       w: round3(Math.max(0, n.x1 - n.x0)),
       h: round3(Math.max(0, n.y1 - n.y0)),
     }
+    if (!isDir) node.size = n.data.size
     const hidden = n.data.hidden || n.data.path.split('/').some((s) => s.startsWith('.'))
     if (hidden && n.data.path !== '') node.hidden = true
     if (n.data.ignored) node.ignored = true

@@ -40,6 +40,33 @@ export interface FileOutline {
   symbols: SymbolInfo[]
 }
 
+/** One syntactic call site found by CALL_QUERIES. Pure function of file content. */
+export interface CallSite {
+  /** Callee name as written — the last identifier: `foo` in `a.b.foo(x)`. */
+  name: string
+  /** Receiver/qualifier text (`this`, `self`, `obj`, `pkg`); null for bare calls. */
+  qualifier: string | null
+  /** 1-based line of the call site. */
+  line: number
+}
+
+/**
+ * A heuristically resolved call edge. Symbol keys are `Container.name` for
+ * members, bare `name` for top-level; `fromSymbol` null = module top level.
+ * Resolution is name-based (same file first, then imported files) — no type
+ * resolution, so `resolved: false` edges are kept and shown as names only.
+ */
+export interface CallEdge {
+  fromFile: string
+  fromSymbol: string | null
+  name: string
+  qualifier: string | null
+  line: number
+  toFile: string | null
+  toSymbol: string | null
+  resolved: boolean
+}
+
 export interface ImportEdge {
   /** Importing file, repo-relative. */
   from: string
@@ -62,4 +89,5 @@ export interface IndexSnapshot {
   symbolCount: number
   importEdges: number
   resolvedImports: number
+  callSites: number
 }

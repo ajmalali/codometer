@@ -12,5 +12,16 @@
     "resolveJsonModule": true,
     "noEmit": true
   },
-  "include": ["src", "vite.config.ts", "../src/types.ts", "../src/replay", "../src/layout/pack.ts", "../src/index/types.ts"]
+  "include": [
+    "src",
+    "vite.config.ts",
+    "../src/types.ts",
+    "../src/replay",
+    "../src/layout",
+    "../src/deps",
+    "../src/index/types.ts",
+    "../src/arch/types.ts",
+    "../src/arch/resolve.ts",
+    "../src/arch/diagram.ts"
+  ]
 }

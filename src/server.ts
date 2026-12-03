@@ -9,6 +9,7 @@ import type { AgentEvent, DraftEvent } from './types.js'
 import { hookToEvent } from './hooks/ingest.js'
 import type { RepoInfo } from './repo.js'
 import type { RepoIndexer } from './index/indexer.js'
+import type { ArchManager } from './arch/manager.js'
 import { computeAnalytics, centralityFromImports, type AnalyticsOpts } from './analytics/analytics.js'
 import { renderReport } from './analytics/report.js'
 
@@ -17,6 +18,8 @@ export interface ServerHandle {
   broadcast: (e: AgentEvent) => void
   /** Push an updated version of an already-broadcast event (async annotations). */
   broadcastUpdate: (e: AgentEvent) => void
+  /** Push an arbitrary non-event message (e.g. arch.update) to all sockets. */
+  broadcastJson: (msg: object) => void
   close: () => void
 }
 
@@ -26,6 +29,7 @@ export function startServer(opts: {
   adapters: string[]
   port: number
   indexer?: RepoIndexer
+  arch?: ArchManager
   /** Live-ingest path for pushed events (Claude hooks). Routed through the
    * same reconciler as adapter events by the CLI. */
   onIngest?: (draft: DraftEvent) => void
@@ -85,6 +89,34 @@ export function startServer(opts: {
     return c.json({ imports: opts.indexer.imports() })
   })
 
+  app.get('/api/index/calls', (c) => {
+    if (!opts.indexer) return c.json({ out: [], in: [] }, 503)
+    const path = c.req.query('path')
+    if (!path) return c.json({ error: 'path query param required' }, 400)
+    return c.json({ out: opts.indexer.calls(path) ?? [], in: opts.indexer.callsInto(path) })
+  })
+
+  app.get('/api/arch', (c) => {
+    if (!opts.arch) return c.json({ state: 'none' }, 503)
+    return c.json(opts.arch.status())
+  })
+
+  app.post('/api/arch/generate', async (c) => {
+    if (!opts.arch) return c.json({ state: 'none' }, 503)
+    let body: { model?: unknown; force?: unknown } = {}
+    try {
+      body = (await c.req.json()) as typeof body
+    } catch {
+      /* empty body is fine */
+    }
+    return c.json(
+      opts.arch.generate({
+        ...(typeof body.model === 'string' ? { model: body.model } : {}),
+        force: body.force === true,
+      })
+    )
+  })
+
   app.get('/api/layout', (c) => {
     if (!opts.indexer) return c.json({ nodes: [] }, 503)
     const scope = c.req.query('scope') === 'all' ? 'all' : 'relevant'
@@ -139,6 +171,10 @@ export function startServer(opts: {
         },
         broadcastUpdate: (e) => {
           const msg = JSON.stringify({ type: 'event.update', event: e })
+          for (const ws of sockets) if (ws.readyState === WebSocket.OPEN) ws.send(msg)
+        },
+        broadcastJson: (obj) => {
+          const msg = JSON.stringify(obj)
           for (const ws of sockets) if (ws.readyState === WebSocket.OPEN) ws.send(msg)
         },
         close: () => {

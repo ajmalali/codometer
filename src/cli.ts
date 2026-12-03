@@ -11,6 +11,7 @@ import { CodexAdapter } from './adapters/codex/index.js'
 import { OpencodeAdapter } from './adapters/opencode/index.js'
 import { FsGitAdapter } from './adapters/fsgit.js'
 import { RepoIndexer } from './index/indexer.js'
+import { ArchManager } from './arch/manager.js'
 import { startServer } from './server.js'
 import type { Adapter } from './adapters/types.js'
 import type { AgentEvent } from './types.js'
@@ -93,6 +94,10 @@ async function main() {
   console.log(`  backfill ${backfilled} new events (${store.counts().total} total)`)
 
   const indexer = new RepoIndexer(repo.root)
+  const archCachePath = dbPath.endsWith('.db')
+    ? `${dbPath.slice(0, -3)}.arch.json`
+    : `${dbPath}.arch.json`
+  const arch = new ArchManager({ cachePath: archCachePath, indexer })
 
   let reconciler: Reconciler | undefined
   const server = await startServer({
@@ -101,10 +106,12 @@ async function main() {
     adapters: adapters.map((a) => a.id),
     port: parseInt(values.port ?? '4666', 10),
     indexer,
+    arch,
     // Hook pushes route through the same reconciler as adapter events; the
     // reconciler is created just below, after the server is listening.
     onIngest: (draft) => reconciler?.push(draft),
   })
+  arch.onChange = (status) => server.broadcastJson({ type: 'arch.update', status })
 
   // Index in the background: the event feed is useful immediately; outlines,
   // the import graph, and the layout appear when ready.

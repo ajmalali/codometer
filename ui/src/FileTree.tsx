@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactElement,
+} from 'react'
 import type { LayoutNode } from '../../src/layout/treemap.js'
 import { CATEGORY_CSS, CATEGORY_LABEL, CATEGORY_ORDER, type Category } from '../../src/layout/categories.js'
 import { useStore } from './store.js'
@@ -10,12 +17,19 @@ import { useStore } from './store.js'
  * folder-category color legend.
  */
 
+const MIN_W = 180
+const MAX_W = 480
+
 export function FileTree() {
   const layout = useStore((s) => s.layout)
   const selected = useStore((s) => s.selected)
   const showHidden = useStore((s) => s.showHidden)
   const [open, setOpen] = useState(true)
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
+  const [width, setWidth] = useState(() => {
+    const saved = parseInt(localStorage.getItem('codometer.treeW') ?? '', 10)
+    return Number.isFinite(saved) ? Math.min(MAX_W, Math.max(MIN_W, saved)) : 236
+  })
   const listRef = useRef<HTMLDivElement>(null)
 
   const children = useMemo(() => {
@@ -75,6 +89,37 @@ export function FileTree() {
 
   const st = useStore.getState()
 
+  const toggle = (path: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev)
+      if (next.has(path)) next.delete(path)
+      else next.add(path)
+      return next
+    })
+
+  // Drag the right edge to resize; pointer capture keeps events on the handle.
+  const onResizeDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    const handle = e.currentTarget
+    handle.setPointerCapture(e.pointerId)
+    handle.classList.add('dragging')
+    const startX = e.clientX
+    const startW = width
+    const move = (ev: PointerEvent) =>
+      setWidth(Math.min(MAX_W, Math.max(MIN_W, startW + ev.clientX - startX)))
+    const up = () => {
+      handle.classList.remove('dragging')
+      handle.removeEventListener('pointermove', move)
+      handle.removeEventListener('pointerup', up)
+      setWidth((w) => {
+        localStorage.setItem('codometer.treeW', String(w))
+        return w
+      })
+    }
+    handle.addEventListener('pointermove', move)
+    handle.addEventListener('pointerup', up)
+  }
+
   const rows: ReactElement[] = []
   const emit = (parent: string, depth: number) => {
     for (const n of children.get(parent) ?? []) {
@@ -87,20 +132,25 @@ export function FileTree() {
           style={{ paddingLeft: 6 + depth * 12 }}
           title={n.path}
           onClick={() => {
-            if (n.isDir) {
-              setExpanded((prev) => {
-                const next = new Set(prev)
-                if (next.has(n.path)) next.delete(n.path)
-                else next.add(n.path)
-                return next
-              })
-            } else {
-              st.select(n.path)
-            }
+            if (n.isDir) toggle(n.path)
+            else st.select(n.path)
             st.requestFly(n.path)
           }}
         >
-          <span className="tree-chevron">{n.isDir ? (isExpanded ? '▾' : '▸') : ''}</span>
+          <span
+            className="tree-chevron"
+            onClick={
+              n.isDir
+                ? (e) => {
+                    // Quiet path: toggle without moving the camera.
+                    e.stopPropagation()
+                    toggle(n.path)
+                  }
+                : undefined
+            }
+          >
+            {n.isDir ? (isExpanded ? '▾' : '▸') : ''}
+          </span>
           <span className="tree-dot" style={{ background: CATEGORY_CSS[n.category] }} />
           <span className="tree-name">{n.name}</span>
         </div>
@@ -111,7 +161,7 @@ export function FileTree() {
   emit('', 0)
 
   return (
-    <div className="tree">
+    <div className="tree" style={{ width }}>
       <div className="tree-head">
         <span className="tree-title">files</span>
         <span className="dim">{fileCount}</span>
@@ -134,6 +184,7 @@ export function FileTree() {
           </span>
         ))}
       </div>
+      <div className="tree-resize" onPointerDown={onResizeDown} />
     </div>
   )
 }

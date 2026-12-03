@@ -78,6 +78,37 @@ body,
   color: var(--warn);
 }
 
+/* deps level control */
+.deps-ctl {
+  display: flex;
+  gap: 2px;
+  align-items: baseline;
+}
+
+.deps-ctl .dim {
+  margin-right: 4px;
+}
+
+.deps-ctl button {
+  background: none;
+  border: none;
+  color: var(--dim);
+  font: inherit;
+  font-size: 11px;
+  padding: 0 4px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.deps-ctl button:hover {
+  color: var(--fg);
+}
+
+.deps-ctl button.on {
+  color: var(--accent);
+  background: rgba(88, 166, 255, 0.12);
+}
+
 /* legend (sessions) */
 .legend {
   position: fixed;
@@ -446,6 +477,38 @@ body,
   font-size: 11px;
 }
 
+/* calls (heuristic call edges) */
+.calls {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+}
+
+.crow {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.crow.dim {
+  opacity: 0.55;
+}
+
+.call-target {
+  color: var(--accent);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.call-target:hover {
+  text-decoration: underline;
+}
+
 .hrow {
   display: flex;
   gap: 8px;
@@ -517,6 +580,48 @@ body,
   overflow-y: auto;
   overflow-x: hidden;
   padding: 4px 0;
+  /* Slim auto-hide scrollbar: thumb only appears while hovering the list.
+     (overflow: overlay is gone from Chromium; scrollbar-gutter keeps the
+     6px lane stable instead.) */
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+  scrollbar-gutter: stable;
+}
+
+.tree-list:hover {
+  scrollbar-color: rgba(139, 148, 158, 0.35) transparent;
+}
+
+.tree-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.tree-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.tree-list::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 3px;
+}
+
+.tree-list:hover::-webkit-scrollbar-thumb {
+  background: rgba(139, 148, 158, 0.35);
+}
+
+.tree-resize {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.tree-resize:hover,
+.tree-resize.dragging {
+  background: rgba(88, 166, 255, 0.25);
 }
 
 .tree-row {
@@ -613,4 +718,120 @@ body,
   font-size: 11px;
   max-width: 50vw;
   overflow-wrap: anywhere;
+}
+
+/* map labels (projected DOM overlay — below all HUD panels) */
+.map-labels {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.map-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  will-change: transform, opacity;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(230, 237, 243, 0.6);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+  white-space: nowrap;
+}
+
+.map-label.file {
+  text-transform: none;
+  letter-spacing: 0.02em;
+  font-weight: 400;
+  color: rgba(230, 237, 243, 0.75);
+}
+
+/* Module name plates sit on the boundary corner and carry its colour. */
+.map-label.module {
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  padding-bottom: 3px;
+}
+
+/* ---- architecture controls ---------------------------------------------- */
+
+.arch-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.arch-ctl button {
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 8px;
+  color: var(--dim);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.arch-ctl button:hover:not(:disabled) {
+  color: var(--fg);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.arch-ctl button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.arch-err {
+  color: var(--warn);
+  font-size: 11px;
+}
+
+/* Shape key — which silhouette means which kind of file. Lives in the
+   header bar and drops down, so it never fights the ticker or the alerts. */
+.shape-key {
+  position: relative;
+  font-size: 11px;
+  color: var(--dim);
+  align-self: center;
+}
+
+.shape-key-toggle {
+  font: inherit;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--dim);
+  background: rgba(13, 17, 23, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 4px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.shape-key-toggle:hover {
+  color: var(--fg);
+}
+
+.shape-key-rows {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 12;
+  padding: 8px 10px;
+  display: grid;
+  gap: 5px;
+  background: rgba(13, 17, 23, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 6px;
+}
+
+.shape-key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: rgba(230, 237, 243, 0.72);
 }

@@ -99,10 +99,45 @@ const IMPORT_QUERIES: Record<Lang, string> = {
   `,
 }
 
+// ---- call-site queries ---------------------------------------------------
+// Convention: @callee captures the called name (last identifier), @qual the
+// receiver/qualifier when present. Purely syntactic — resolution is a
+// name-based heuristic in calls.ts, never type-aware.
+
+const TS_CALLS = `
+  (call_expression function: (identifier) @callee)
+  (call_expression function: (member_expression object: (_) @qual property: (property_identifier) @callee))
+  (new_expression constructor: (identifier) @callee)
+`
+
+const CALL_QUERIES: Record<Lang, string> = {
+  javascript: TS_CALLS,
+  typescript: TS_CALLS,
+  tsx: TS_CALLS,
+  python: `
+    (call function: (identifier) @callee)
+    (call function: (attribute object: (_) @qual attribute: (identifier) @callee))
+  `,
+  go: `
+    (call_expression function: (identifier) @callee)
+    (call_expression function: (selector_expression operand: (_) @qual field: (field_identifier) @callee))
+  `,
+  rust: `
+    (call_expression function: (identifier) @callee)
+    (call_expression function: (scoped_identifier path: (_) @qual name: (identifier) @callee))
+    (call_expression function: (field_expression value: (_) @qual field: (field_identifier) @callee))
+  `,
+  java: `
+    (method_invocation object: (_)? @qual name: (identifier) @callee)
+    (object_creation_expression type: (type_identifier) @callee)
+  `,
+}
+
 interface LangHandle {
   language: Language
   outline: Query
   imports: Query
+  calls: Query
 }
 
 let initPromise: Promise<void> | null = null
@@ -125,6 +160,7 @@ export async function langHandle(lang: Lang): Promise<LangHandle> {
         language,
         outline: new Query(language, OUTLINE_QUERIES[lang]),
         imports: new Query(language, IMPORT_QUERIES[lang]),
+        calls: new Query(language, CALL_QUERIES[lang]),
       }
     })()
     handles.set(lang, h)

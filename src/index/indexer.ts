@@ -5,10 +5,11 @@ import { join } from 'node:path'
 import { RepoIgnore, scanTree } from './scan.js'
 import { extractOutline } from './outline.js'
 import { extractImportSpecs, resolveImport, type ResolveContext } from './imports.js'
+import { extractCallSites, resolveCalls, type CallResolveContext } from './calls.js'
 import { diffOutlines, summarizeDiff } from './astdiff.js'
 import { computeLayout, type LayoutNode } from '../layout/treemap.js'
 import { langForPath } from './lang.js'
-import type { FileEntry, FileOutline, ImportEdge, IndexSnapshot } from './types.js'
+import type { CallEdge, CallSite, FileEntry, FileOutline, ImportEdge, IndexSnapshot } from './types.js'
 
 /** Files bigger than this get listed but not parsed. */
 const MAX_PARSE_BYTES = 512 * 1024
@@ -30,10 +31,14 @@ export class RepoIndexer {
   private files = new Map<string, FileEntry>()
   private outlines = new Map<string, FileOutline>()
   private importsByFile = new Map<string, string[]>() // raw specs, resolved lazily
+  private callsByFile = new Map<string, CallSite[]>() // raw sites, resolved lazily
   private goModule: string | null = null
   private ig: RepoIgnore
   private layoutCaches = new Map<LayoutScope, LayoutNode[]>()
   private importCache: ImportEdge[] | null = null
+  // Resolution of file A depends on other files' outlines/imports, so any
+  // index change clears the whole cache (recomputed lazily per request).
+  private callCache = new Map<string, CallEdge[]>()
 
   constructor(root: string) {
     this.root = root
@@ -94,6 +99,7 @@ export class RepoIndexer {
     this.files.delete(rel)
     this.outlines.delete(rel)
     this.importsByFile.delete(rel)
+    this.callsByFile.delete(rel)
     this.invalidate()
     return null
   }
@@ -118,7 +124,9 @@ export class RepoIndexer {
       const symbols = await extractOutline(entry.lang, content)
       this.outlines.set(rel, { path: rel, lang: entry.lang, contentHash, symbols })
       this.importsByFile.set(rel, await extractImportSpecs(entry.lang, content))
+      this.callsByFile.set(rel, await extractCallSites(entry.lang, content))
       this.importCache = null
+      this.callCache.clear()
       return true
     } catch {
       // one unparseable file must never kill the index
@@ -138,6 +146,8 @@ export class RepoIndexer {
       if (f.lang) byLang[f.lang] = (byLang[f.lang] ?? 0) + 1
     }
     const imports = this.imports()
+    let callSites = 0
+    for (const sites of this.callsByFile.values()) callSites += sites.length
     return {
       status: this.status,
       root: this.root,
@@ -149,6 +159,7 @@ export class RepoIndexer {
       symbolCount,
       importEdges: imports.length,
       resolvedImports: imports.filter((e) => e.to !== null).length,
+      callSites,
     }
   }
 
@@ -193,11 +204,74 @@ export class RepoIndexer {
     return cached
   }
 
+  /** Heuristically resolved out-calls of one file; null when never parsed. */
+  calls(path: string): CallEdge[] | null {
+    const rel = this.toRel(path)
+    if (rel === null) return null
+    const sites = this.callsByFile.get(rel)
+    if (!sites) return null
+    let cached = this.callCache.get(rel)
+    if (!cached) {
+      cached = resolveCalls(rel, sites, this.callCtx())
+      this.callCache.set(rel, cached)
+    }
+    return cached
+  }
+
+  /**
+   * Calls that resolve INTO a file. Under name-based resolution only files
+   * whose imports reach `path` can resolve to it, so the candidate set is
+   * the import graph's in-neighbors — bounded and cheap.
+   */
+  callsInto(path: string): CallEdge[] {
+    const rel = this.toRel(path)
+    if (rel === null) return []
+    const dirPrefix = rel.slice(0, rel.lastIndexOf('/') + 1) || null
+    const candidates = new Set<string>()
+    for (const e of this.imports()) {
+      if (e.to === null || e.external || e.from === rel) continue
+      // Direct file target, or a Go package-dir target containing this file.
+      if (e.to === rel || (dirPrefix !== null && `${e.to}/` === dirPrefix)) candidates.add(e.from)
+    }
+    const out: CallEdge[] = []
+    for (const from of [...candidates].sort()) {
+      for (const edge of this.calls(from) ?? []) {
+        if (edge.toFile === rel) out.push(edge)
+      }
+    }
+    return out
+  }
+
   // ---- internals ---------------------------------------------------------
 
   private invalidate(): void {
     this.layoutCaches.clear()
     this.importCache = null
+    this.callCache.clear()
+  }
+
+  /** Resolution context for calls: outlines + per-file resolved import targets. */
+  private callCtx(): CallResolveContext {
+    const imports = this.imports()
+    return {
+      symbolsOf: (p) => this.outlines.get(p)?.symbols ?? [],
+      importsOf: (p) => {
+        const targets = new Set<string>()
+        for (const e of imports) {
+          if (e.from !== p || e.to === null || e.external) continue
+          if (this.files.has(e.to)) {
+            targets.add(e.to)
+          } else {
+            // Go package imports resolve to a directory — expand to its files.
+            const prefix = `${e.to}/`
+            for (const f of this.files.keys()) {
+              if (f.startsWith(prefix) && !f.slice(prefix.length).includes('/')) targets.add(f)
+            }
+          }
+        }
+        return [...targets].sort()
+      },
+    }
   }
 
   private dirSet(): Set<string> {
