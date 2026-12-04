@@ -2,13 +2,17 @@
  * Bundled, versioned price table (§5, §11: "cost from a bundled, updatable
  * price table, always labeled estimated"). USD per million tokens.
  * Anthropic entries use the standard multipliers (cache write = 5-minute rate,
- * 1.25× input; cache read = 0.1× input). OpenAI entries carry explicit cached
+ * 1.25× input; cache read = 0.1× input) except Fable and Mythos 5.1 and 5.2
+ * (cache read 0.025×) and Opus 5.5 and Sonnet 5.5 (0.05×). Data residency,
+ * batch, fast mode and 1-hour cache writes are not modelled: transcripts don't
+ * say which applied. Haiku 5.5 bills a request over 100k prompt tokens at
+ * higher rates. OpenAI entries carry explicit cached
  * prices; cache writes are not billed separately except the gpt-5.6 family
  * (2026-08 pricing page). Models with no entry are counted but unpriced
  * rather than guessed at.
  */
 
-export const PRICE_TABLE_VERSION = '2026-08-21'
+export const PRICE_TABLE_VERSION = '2026-12-04'
 
 export interface ModelPrice {
   input: number
@@ -17,8 +21,8 @@ export interface ModelPrice {
   cacheWrite: number
 }
 
-function p(input: number, output: number): ModelPrice {
-  return { input, output, cacheRead: input * 0.1, cacheWrite: input * 1.25 }
+function p(input: number, output: number, cacheRead = input * 0.1): ModelPrice {
+  return { input, output, cacheRead, cacheWrite: input * 1.25 }
 }
 
 /** OpenAI: explicit cached-input price; cache writes bill as plain input unless priced. */
@@ -28,16 +32,23 @@ function oai(input: number, cacheRead: number, output: number, cacheWrite = inpu
 
 /** Substring-matched in order — keep specific ids before their prefixes. */
 const PRICES: [pattern: string, price: ModelPrice][] = [
+  ['claude-fable-5-2', p(8, 40, 0.2)],
+  ['claude-mythos-5-2', p(8, 40, 0.2)],
+  ['claude-fable-5-1', p(10, 50, 0.25)],
+  ['claude-mythos-5-1', p(10, 50, 0.25)],
   ['claude-fable-5', p(10, 50)],
   ['claude-mythos', p(10, 50)],
+  ['claude-opus-5-5', p(4, 20, 0.2)],
   ['claude-opus-5', p(5, 25)],
   ['claude-opus-4-8', p(5, 25)],
   ['claude-opus-4-7', p(5, 25)],
   ['claude-opus-4-6', p(5, 25)],
   ['claude-opus-4-5', p(5, 25)],
   ['claude-opus-4', p(15, 75)], // opus 4.0 / 4.1
-  ['claude-sonnet-5', p(3, 15)],
+  ['claude-sonnet-5-5', p(2, 10, 0.1)],
+  ['claude-sonnet-5', p(2, 10, 0.2)],
   ['claude-sonnet-4', p(3, 15)], // sonnet 4.0 / 4.5 / 4.6
+  ['claude-haiku-5-5', p(0.1, 0.5)], // long-prompt tier: see LONG_PROMPT
   ['claude-haiku-4', p(1, 5)],
   ['claude-3-7-sonnet', p(3, 15)],
   ['claude-3-5-haiku', p(0.8, 4)],
@@ -65,6 +76,9 @@ const PRICES: [pattern: string, price: ModelPrice][] = [
   ['o3', oai(2, 0.5, 8)],
 ]
 
+/** Haiku 5.5 prices the whole request at these rates once its prompt passes 100k tokens. */
+const LONG_PROMPT = { pattern: 'claude-haiku-5-5', tokens: 100_000, price: p(0.5, 2.5) }
+
 export interface UsageTokens {
   inputTokens?: number
   outputTokens?: number
@@ -77,7 +91,9 @@ export function estimateCost(model: unknown, u: UsageTokens): number | null {
   if (typeof model !== 'string') return null
   const entry = PRICES.find(([pattern]) => model.includes(pattern))
   if (!entry) return null
-  const price = entry[1]
+  let price = entry[1]
+  const prompt = (u.inputTokens ?? 0) + (u.cacheReadTokens ?? 0) + (u.cacheCreationTokens ?? 0)
+  if (entry[0] === LONG_PROMPT.pattern && prompt > LONG_PROMPT.tokens) price = LONG_PROMPT.price
   return (
     ((u.inputTokens ?? 0) * price.input +
       (u.outputTokens ?? 0) * price.output +
