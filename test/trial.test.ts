@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventStore } from '../src/store.js'
 import type { RunResult } from '../src/trial/report.js'
+import { renderTrialReport } from '../src/trial/report.js'
 import { runTrial, TrialError, type TrialOpts } from '../src/trial/run.js'
 
 const FAKE = new URL('./fixtures/fake-agent.mjs', import.meta.url).pathname
@@ -152,17 +153,39 @@ test('report.md and results.jsonl give one graded line per run, and the sessions
     [claude.agent, claude.model, claude.verify, claude.filesChanged, claude.testGaming],
     ['claude-code', 'claude-sonnet-5-5', 'passed', ['fix.txt'], ['assertion-weakened']]
   )
-  assert.ok(Math.abs(claude.costUsd! - 0.0105) < 1e-9) // 1000 in + 500 out at $3 / $15 per million
+  assert.ok(Math.abs(claude.costUsd! - 0.007) < 1e-9) // 1000 in + 500 out at $2 / $10 per million
   assert.ok(claude.wallMs >= 0)
   // codex committed its fix, so the working tree is clean: files still count against the base
   assert.deepEqual([codex.agent, codex.testGaming, codex.costUsd! > 0, codex.filesChanged], ['codex', [], true, ['fix.txt']])
 
   const report = readFileSync(join(t.dir, 'out/report.md'), 'utf8')
-  assert.match(report, /\| claude-code \| claude-sonnet-5-5 \| 1 \| 1\/1 \| \$0\.0105 \|/)
-  assert.match(report, /\| claude-code-1 \| claude-sonnet-5-5 \| passed \| \$0\.0105 \|.*assertion-weakened \|/)
+  assert.match(report, /\| claude-code \| claude-sonnet-5-5 \| 1 \| 1\/1 \| \$0\.0070 \|/)
+  assert.match(report, /\| claude-code-1 \| claude-sonnet-5-5 \| passed \| \$0\.0070 \|.*assertion-weakened \|/)
 
   const store = new EventStore(join(t.dir, 'events.db'))
   const sessions = new Set(store.all().map((e) => e.sessionId))
   store.close()
   assert.ok(lines.every((l) => l.sessions.length === 1 && sessions.has(l.sessions[0]!)))
+})
+
+test('unpriced: a run whose model has no price has null cost and reads "unpriced" in the report', async () => {
+  const t = setup()
+  const results = await runTrial(t.opts({ models: { 'claude-code': 'mystery-model-1' } }))
+
+  const line: RunResult = JSON.parse(readFileSync(join(t.dir, 'out/results.jsonl'), 'utf8').trim())
+  assert.equal(line.costUsd, null)
+  assert.equal(results[0]!.costUsd, null)
+  const report = readFileSync(join(t.dir, 'out/report.md'), 'utf8')
+  assert.match(report, /\| claude-code \| mystery-model-1 \| 1 \| 1\/1 \| unpriced \|/)
+  assert.match(report, /\| claude-code-1 \| mystery-model-1 \| passed \| unpriced \|/)
+})
+
+test('unpriced: an agent row mixing priced and unpriced runs counts the unpriced ones instead of averaging them as 0', () => {
+  const run = (n: number, costUsd: number | null): RunResult => ({
+    run: `a-${n}`, agent: 'a', model: 'm', verify: 'passed', costUsd, wallMs: 0,
+    filesChanged: [], patterns: [], testGaming: [], sessions: [], agentExit: 0,
+  })
+  const meta = { repo: 'r', base: 'b', reference: null, issue: 'i', verify: 'v', generatedAt: 'now' }
+  const report = renderTrialReport([run(1, 0.02), run(2, null)], meta)
+  assert.match(report, /\| a \| m \| 2 \| 2\/2 \| \$0\.0200 \(1 unpriced\) \|/)
 })

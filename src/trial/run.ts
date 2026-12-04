@@ -197,7 +197,8 @@ export async function runTrial(o: TrialOpts): Promise<RunResult[]> {
       agent: p.agent,
       model: a.patterns.find((s) => s.model)?.model ?? model ?? null,
       verify: passed ? 'passed' : 'failed',
-      costUsd: a.sessions.length ? a.totalCostUsd : null,
+      // null, never a partial sum, when a request had no price
+      costUsd: a.sessions.length && a.sessions.every((s) => s.unpricedRequests === 0) ? a.totalCostUsd : null,
       wallMs,
       filesChanged,
       patterns: kinds((s) => s.patterns),

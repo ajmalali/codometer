@@ -26,7 +26,7 @@ export interface TrialMeta {
   generatedAt: string
 }
 
-const usd = (n: number | null) => (n === null ? '-' : `$${n.toFixed(4)}`)
+const usd = (n: number | null) => (n === null ? 'unpriced' : `$${n.toFixed(4)}`)
 const secs = (ms: number) => `${(ms / 1000).toFixed(1)}s`
 const list = (l: string[]) => (l.length ? l.join(', ') : '-')
 const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length
@@ -42,13 +42,14 @@ export function renderTrialReport(results: readonly RunResult[], meta: TrialMeta
   }
   const compare = [...groups.values()].map((g) => {
     const costs = g.flatMap((r) => (r.costUsd === null ? [] : [r.costUsd]))
+    const unpriced = g.filter((r) => r.costUsd === null && !r.error).length
     const flagged = (pick: (r: RunResult) => string[]) => `${g.filter((r) => pick(r).length).length}/${g.length}`
     return [
       g[0]!.agent,
       g[0]!.model ?? '-',
       String(g.length),
       `${g.filter((r) => r.verify === 'passed').length}/${g.length}`,
-      costs.length ? usd(mean(costs)) : '-',
+      costs.length ? usd(mean(costs)) + (unpriced ? ` (${unpriced} unpriced)` : '') : unpriced ? 'unpriced' : '-',
       secs(mean(g.map((r) => r.wallMs))),
       mean(g.map((r) => r.filesChanged.length)).toFixed(1),
       flagged((r) => r.patterns),
@@ -59,7 +60,7 @@ export function renderTrialReport(results: readonly RunResult[], meta: TrialMeta
     r.run,
     r.model ?? '-',
     r.verify,
-    usd(r.costUsd),
+    r.error && r.costUsd === null ? '-' : usd(r.costUsd),
     secs(r.wallMs),
     String(r.filesChanged.length),
     list(r.patterns),
